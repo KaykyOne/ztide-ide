@@ -269,6 +269,10 @@ export class ResilientTerminal {
   resize(cols: number, rows: number): void {
     this.inner().resize(cols, rows);
   }
+  setRenderVisible(visible: boolean): void {
+    // xterm already pauses its renderer via IntersectionObserver.
+    this.ghostty?.setRenderVisible(visible);
+  }
   refresh(start: number, end: number): void {
     this.inner().refresh(start, end);
   }

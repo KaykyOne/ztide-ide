@@ -164,7 +164,7 @@ export function FileView(props: FileViewProps) {
   if (!props.active) return <div className="fill" aria-hidden />;
 
   // Refused before the bytes were read — say why, and offer the two things
-  // that are actually useful for a file Canopy can't show.
+  // that are actually useful for a file ztide can't show.
   if (file.blocked) {
     const { title, detail } = describeBlock(file.blocked);
     return (
@@ -261,7 +261,7 @@ export function FileView(props: FileViewProps) {
   }
   switch (file.kind) {
     case "markdown":
-      return <MarkdownView bytes={file.bytes} />;
+      return <MarkdownView bytes={file.bytes} path={file.path} />;
     case "html":
       return <HtmlView bytes={file.bytes} />;
     case "pdf":

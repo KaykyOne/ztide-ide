@@ -3,12 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { Project } from "../projects";
 import { ProjectDialog } from "./ProjectDialog";
 import { updateSettings } from "../settings";
-import { getProjectPreference } from "../placement/preferences";
-import { automaticPreference, inheritPreference } from "../placement/types";
-
-vi.mock("../placement/gather", () => ({
-  gatherUnified: vi.fn(() => new Promise(() => {})),
-}));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(async () => "/repo/new-app"),
@@ -34,18 +28,6 @@ const existing = (configured = true): Project => ({
 });
 
 describe("ProjectDialog project structure identity", () => {
-  it("persists Automatic separately from Use default when saved", () => {
-    localStorage.clear();
-    render(<ProjectDialog existing={existing()} onSave={vi.fn()} onCancel={() => {}} />);
-    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(
-      expect.arrayContaining(["Use default", "Automatic", "This Mac"]),
-    );
-    fireEvent.change(screen.getByLabelText("Run agents on"), { target: { value: "automatic" } });
-    expect(getProjectPreference("p1")).toEqual(inheritPreference());
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(getProjectPreference("p1")).toEqual(automaticPreference());
-  });
-
   it("starts a new project in the engineer lens while the builder lens is off", async () => {
     localStorage.clear();
     updateSettings({ defaultProjectLens: "build" });
@@ -177,5 +159,41 @@ describe("ProjectDialog icon", () => {
     fireEvent.change(screen.getAllByLabelText("Command")[0], { target: { value: "npm run dev -- --host" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(onSave.mock.calls[1][0].components[0].commands[0].command).toBe("npm run dev -- --host");
+  });
+});
+
+describe("ProjectDialog whole folder", () => {
+  it("replaces sibling repositories with the folder that holds them, keeping their commands", () => {
+    const onSave = vi.fn();
+    const project = {
+      ...existing(false),
+      components: [
+        { id: "a", label: "web", path: "/work/total/web", commands: [{ id: "r", name: "Dev", command: "npm run dev" }] },
+        { id: "b", label: "api", path: "/work/total/api" },
+      ],
+    };
+    render(<ProjectDialog existing={project} onSave={onSave} onCancel={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Use the whole folder: total" }));
+    fireEvent.click(screen.getByRole("button", { name: /^save/i }));
+    expect(onSave.mock.calls[0][0].components).toEqual([
+      {
+        id: expect.any(String),
+        label: "total",
+        path: "/work/total",
+        commands: [{ id: "r", name: "web: Dev", command: "cd 'web' && npm run dev" }],
+      },
+    ]);
+  });
+
+  it("offers nothing when the directories live in different places", () => {
+    const project = {
+      ...existing(false),
+      components: [
+        { id: "a", label: "web", path: "/one/web" },
+        { id: "b", label: "api", path: "/two/api" },
+      ],
+    };
+    render(<ProjectDialog existing={project} onSave={vi.fn()} onCancel={() => {}} />);
+    expect(screen.queryByRole("button", { name: /whole folder/ })).toBeNull();
   });
 });

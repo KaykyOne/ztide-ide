@@ -41,6 +41,8 @@ pub struct RepoInfo {
     pub components: Vec<String>,
     pub branch: Option<String>,
     pub detached: bool,
+    /// Found inside a component that is a plain folder holding several repos.
+    pub nested: bool,
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -244,6 +246,23 @@ pub(crate) fn head_branch(repo: &Path) -> (Option<String>, bool) {
 
 // ---------- discovery ----------
 
+/// The repos directly inside `dir`, for a project opened on the folder that
+/// holds them all. One level only: deeper would mean walking the disk.
+pub(crate) fn child_repos(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut repos: Vec<PathBuf> = entries
+        .flatten()
+        // `file_type` does not follow links: a link may lead out of the project.
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| p.join(".git").exists())
+        .collect();
+    repos.sort();
+    repos
+}
+
 /// The distinct repos backing a project's components. Several components often
 /// live in one repo (a monorepo), so they're grouped rather than listed twice.
 #[tauri::command]
@@ -256,25 +275,29 @@ pub async fn git_repos(
         let Ok(dir) = check_scope(&state, Path::new(&path)) else {
             continue;
         };
-        let Some(top) = toplevel_of(&dir) else {
-            continue;
+        let (tops, nested) = match toplevel_of(&dir) {
+            Some(top) => (vec![top], false),
+            None => (child_repos(&dir), true),
         };
-        let top_str = top.to_string_lossy().to_string();
-        if let Some(existing) = repos.iter_mut().find(|r| r.path == top_str) {
-            existing.components.push(label);
-            continue;
+        for top in tops {
+            let top_str = top.to_string_lossy().to_string();
+            if let Some(existing) = repos.iter_mut().find(|r| r.path == top_str) {
+                existing.components.push(label.clone());
+                continue;
+            }
+            let (branch, detached) = head_branch(&top);
+            repos.push(RepoInfo {
+                name: top
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| top_str.clone()),
+                path: top_str,
+                components: vec![label.clone()],
+                branch,
+                detached,
+                nested,
+            });
         }
-        let (branch, detached) = head_branch(&top);
-        repos.push(RepoInfo {
-            name: top
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| top_str.clone()),
-            path: top_str,
-            components: vec![label],
-            branch,
-            detached,
-        });
     }
     Ok(repos)
 }
@@ -472,7 +495,7 @@ pub struct BranchHolder {
     pub branch: String,
     pub path: String,
     pub name: String,
-    /// Under `.claude/worktrees` — a workspace Canopy made for an agent, not
+    /// Under `.claude/worktrees` — a workspace ztide made for an agent, not
     /// something the user set up by hand.
     pub agent: bool,
     pub is_main: bool,
@@ -874,7 +897,7 @@ fn remote_unreachable_for(err: &str, pr: Option<u32>) -> CheckoutOutcome {
         || l.contains("wants credentials")
         || l.contains("authentication failed")
     {
-        "Canopy couldn't reach GitHub with the sign-in it has.".to_string()
+        "ztide couldn't reach GitHub with the sign-in it has.".to_string()
     } else if l.contains("no git remotes found") || l.contains("does not appear to be a git repo") {
         "This project has no remote to fetch from.".to_string()
     } else if l.contains("couldn't find remote ref")
@@ -887,7 +910,7 @@ fn remote_unreachable_for(err: &str, pr: Option<u32>) -> CheckoutOutcome {
             None => "GitHub doesn't have a copy of those changes to fetch. A private fork you can't read is the usual reason.".into(),
         }
     } else {
-        "Canopy couldn't reach GitHub just now.".to_string()
+        "ztide couldn't reach GitHub just now.".to_string()
     };
     CheckoutOutcome::RemoteUnreachable { summary, detail }
 }
@@ -1604,27 +1627,60 @@ fn clone_dir_name(url: &str) -> Option<String> {
 /// git's own message rather than hanging on a prompt with no TTY. Args go after
 /// `--` so a URL starting with `-` can't be read as a flag.
 #[tauri::command]
-pub async fn git_clone(parent: String, url: String) -> Result<CloneResult, String> {
-    let url = url.trim().to_string();
+pub async fn git_clone(
+    parent: String,
+    url: String,
+    account_id: Option<String>,
+    folder: Option<String>,
+) -> Result<CloneResult, String> {
+    let mut url = url.trim().to_string();
     if url.is_empty() {
-        return Err("enter a git URL".into());
+        return Err("informe a URL do repositório".into());
     }
-    let parent = PathBuf::from(&parent)
+    let account = match account_id.as_deref().filter(|id| !id.is_empty()) {
+        Some(id) => Some(crate::git_accounts::find(id)?),
+        None => None,
+    };
+    if let Some(account) = &account {
+        url = crate::git_accounts::ssh_url(&url, account)?;
+    }
+    let mut parent = crate::git_accounts::expand_tilde(parent.trim(), &crate::git_accounts::home()?)
         .canonicalize()
-        .map_err(|_| "the folder to clone into doesn't exist".to_string())?;
+        .map_err(|_| "a pasta de destino não existe".to_string())?;
     if !parent.is_dir() {
-        return Err("the clone location is not a folder".into());
+        return Err("o destino do clone não é uma pasta".into());
     }
-    let name = clone_dir_name(&url).ok_or("couldn't read a repository name from that URL")?;
+    // Uma pasta nova (ou caminho relativo, `clientes/acme`) dentro do destino.
+    if let Some(folder) = folder.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+        let rel = Path::new(folder);
+        if rel.is_absolute()
+            || rel
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err("nome de pasta inválido".into());
+        }
+        parent = parent.join(rel);
+        std::fs::create_dir_all(&parent)
+            .map_err(|e| format!("não consegui criar {}: {e}", parent.display()))?;
+    }
+    let name = clone_dir_name(&url).ok_or("não consegui tirar o nome do repositório da URL")?;
     let dest = parent.join(&name);
     if dest.exists() {
-        return Err(format!("a folder named \"{name}\" already exists here"));
+        return Err(format!("já existe uma pasta \"{name}\" em {}", parent.display()));
     }
     let dest_str = dest.to_string_lossy().to_string();
     // `git()` wants a repo dir; clone has none yet, so run it from `parent`.
     let mut cmd = git(&parent);
+    if let Some(account) = &account {
+        cmd.env("GIT_SSH_COMMAND", crate::git_accounts::ssh_command(account)?);
+    }
     cmd.args(["clone", "--progress", "--", &url, &dest_str]);
     run_net(&mut cmd)?;
+    if let Some(account) = account {
+        let repo = dest.clone();
+        blocking::io(move || crate::git_accounts::apply_to_repo(&repo, &account))?;
+    }
     Ok(CloneResult {
         path: dest_str,
         name,
@@ -1660,7 +1716,7 @@ pub async fn git_diff(
         if let Ok(o) = run_patch_capped(&mut c, MAX_DIFF_BYTES, true) {
             if !o.patch.trim().is_empty() {
                 return Ok(if o.truncated {
-                    format!("{}\n[Canopy: diff truncated after 2 MiB]\n", o.patch)
+                    format!("{}\n[ztide: diff truncated after 2 MiB]\n", o.patch)
                 } else {
                     o.patch
                 });
@@ -1668,7 +1724,7 @@ pub async fn git_diff(
         }
     }
     Ok(if out.truncated {
-        format!("{}\n[Canopy: diff truncated after 2 MiB]\n", out.patch)
+        format!("{}\n[ztide: diff truncated after 2 MiB]\n", out.patch)
     } else {
         out.patch
     })
@@ -1930,7 +1986,7 @@ pub(crate) fn gh_pr_refs(top: &Path, limit: u32) -> Result<Vec<(u64, String, Str
 }
 
 /// `gh` with no repo context, for calls that name their target with `--repo
-/// OWNER/NAME`. Crash reports use this: they go to Canopy's own tracker and
+/// OWNER/NAME`. Crash reports use this: they go to ztide's own tracker and
 /// must not inherit whatever repo the user happens to have open.
 pub(crate) fn gh_anywhere() -> Command {
     let mut cmd = Command::new(gh_bin());
@@ -2333,117 +2389,6 @@ pub async fn git_rev_count(
         .trim()
         .parse()
         .map_err(|_| "git returned an unexpected count".to_string())
-}
-
-/// What the sender needs to build a repo card for a file or directory: its
-/// checkout's toplevel, the path relative to it, HEAD's full id, the origin
-/// URL ("" when there is none — repo cards are refused then) and whether the
-/// file differs from HEAD (the shared lines may then not match the commit).
-#[derive(Serialize)]
-pub struct ShareContext {
-    pub root: String,
-    pub rel: String,
-    pub head: String,
-    pub origin: String,
-    pub dirty: bool,
-}
-
-#[tauri::command]
-pub async fn git_share_context(
-    state: State<'_, WorkspaceManager>,
-    path: String,
-) -> Result<ShareContext, String> {
-    let target = check_scope(&state, Path::new(&path))?;
-    let dir = if target.is_dir() {
-        target.clone()
-    } else {
-        target
-            .parent()
-            .map(Path::to_path_buf)
-            .ok_or("invalid path")?
-    };
-    let top = PathBuf::from(run(git(&dir).args(["rev-parse", "--show-toplevel"]))?.trim());
-    let top = check_scope(&state, &top)?;
-    let rel = target
-        .strip_prefix(&top)
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_default();
-    let head = full_sha(Some(run(git(&top).args(["rev-parse", "HEAD"]))?.trim()));
-    let origin = run(git(&top).args(["remote", "get-url", "origin"]))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    let dirty = !rel.is_empty()
-        && !run(git(&top).args(["status", "--porcelain", "--", &rel]))
-            .unwrap_or_default()
-            .trim()
-            .is_empty();
-    Ok(ShareContext {
-        root: top.to_string_lossy().into_owned(),
-        rel,
-        head,
-        origin,
-        dirty,
-    })
-}
-
-/// One saved project component's checkout, as an incoming mesh job matches it.
-#[derive(Serialize)]
-pub struct ProjectCheckout {
-    pub dir: String,
-    pub root: String,
-    pub rel: String,
-    pub origin: String,
-    pub main: bool,
-}
-
-/// The checkout of every component of every saved project — open, closed or
-/// hibernating — so a teammate's job finds its repository's project without
-/// the user opening it first. `git_share_context` can't: it is scoped to open
-/// projects. The paths come from the saved workspace, never from the caller.
-/// A component that is not a checkout with an origin is left out.
-#[tauri::command]
-pub async fn git_project_checkouts() -> Result<Vec<ProjectCheckout>, String> {
-    let store: Value =
-        serde_json::from_str(&crate::fsx::store_load().await?).map_err(|e| e.to_string())?;
-    let dirs: Vec<String> = store["projects"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|p| p["components"].as_array().cloned().unwrap_or_default())
-        .filter_map(|c| c["path"].as_str().map(str::to_owned))
-        .collect();
-    Ok(dirs
-        .into_iter()
-        .filter_map(|dir| project_checkout(&dir))
-        .collect())
-}
-
-fn project_checkout(dir: &str) -> Option<ProjectCheckout> {
-    let path = Path::new(dir);
-    if !path.is_dir() {
-        return None;
-    }
-    let read = |args: &[&str]| run(git(path).args(args)).ok().map(|s| s.trim().to_string());
-    let origin = read(&["remote", "get-url", "origin"]).filter(|o| !o.is_empty())?;
-    let root = read(&["rev-parse", "--show-toplevel"])?;
-    let rel = read(&["rev-parse", "--show-prefix"])?
-        .trim_end_matches('/')
-        .to_string();
-    // A linked worktree's git dir lives under the main checkout's common dir.
-    let main = match (
-        read(&["rev-parse", "--path-format=absolute", "--git-dir"]),
-        read(&["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-    ) {
-        (Some(own), Some(common)) => own == common,
-        _ => true,
-    };
-    Some(ProjectCheckout {
-        dir: dir.to_owned(),
-        root,
-        rel,
-        origin,
-        main,
-    })
 }
 
 /// Check out a PR's head here. Ordinary branch switching wearing gh's coat, so
@@ -3891,6 +3836,7 @@ pub async fn git_worktree_add(
     path: String,
     branch: String,
     create: bool,
+    base: Option<String>,
 ) -> Result<CheckoutOutcome, String> {
     let top = repo_path(&state, &repo)?;
     let branch = branch.trim().to_string();
@@ -3907,6 +3853,14 @@ pub async fn git_worktree_add(
     if create {
         cmd.arg("-b").arg(&branch);
         cmd.arg(&path);
+        // Where a new branch starts; HEAD of this checkout otherwise.
+        if let Some(base) = base.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+            if base.starts_with('-') {
+                return Err("invalid base branch".into());
+            }
+            // `origin/x` as a start point must not become the new branch's upstream.
+            cmd.arg("--no-track").arg(base);
+        }
     } else {
         cmd.arg(&path);
         cmd.arg(&branch);
@@ -6047,6 +6001,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn child_repos_are_the_checkouts_directly_inside() {
+        let dir = std::env::temp_dir().join(format!("ztide-children-{}", std::process::id()));
+        for path in ["web/.git", "api/.git", "docs", "deep/inner/.git"] {
+            std::fs::create_dir_all(dir.join(path)).unwrap();
+        }
+        // A linked worktree's `.git` is a file.
+        std::fs::create_dir_all(dir.join("copy")).unwrap();
+        std::fs::write(dir.join("copy/.git"), "gitdir: elsewhere").unwrap();
+        let found = child_repos(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, ["api", "copy", "web"].map(|n| dir.join(n)));
+    }
+
+    #[test]
     fn full_shas_only() {
         assert!(is_full_sha(&"a".repeat(40)));
         assert!(is_full_sha(&"0".repeat(64)));
@@ -6064,47 +6032,6 @@ mod tests {
         assert_eq!(full_sha(Some(&"AB".repeat(20))), "ab".repeat(20));
         assert_eq!(full_sha(Some("abc")), "");
         assert_eq!(full_sha(None), "");
-    }
-
-    #[test]
-    fn project_checkout_reads_unborn_subfolders_and_worktrees() {
-        let dir = std::env::temp_dir().join(format!(
-            "canopy-project-checkout-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        std::fs::remove_dir_all(&dir).ok();
-        let repo = dir.join("repo");
-        std::fs::create_dir_all(repo.join("web")).unwrap();
-        let g = |args: &[&str]| {
-            run(git(&repo)
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args))
-            .unwrap()
-        };
-        g(&["init", "-q"]);
-        // No origin: nothing to match. With one, an unborn repo still counts.
-        assert!(project_checkout(repo.to_str().unwrap()).is_none());
-        g(&["remote", "add", "origin", "git@github.com:acme/mono.git"]);
-        let web = project_checkout(repo.join("web").to_str().unwrap()).unwrap();
-        assert_eq!(
-            (web.rel.as_str(), web.origin.as_str(), web.main),
-            ("web", "git@github.com:acme/mono.git", true)
-        );
-        g(&["commit", "-q", "--allow-empty", "-m", "one"]);
-        let wt = dir.join("wt");
-        g(&["worktree", "add", "-q", "-b", "side", wt.to_str().unwrap()]);
-        let linked = project_checkout(wt.to_str().unwrap()).unwrap();
-        assert_eq!((linked.rel.as_str(), linked.main), ("", false));
-        assert!(project_checkout(dir.join("gone").to_str().unwrap()).is_none());
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -6980,7 +6907,7 @@ index 333..444 100644
                 "To get started with GitHub CLI, please run: gh auth login",
                 None
             ),
-            "Canopy couldn't reach GitHub with the sign-in it has."
+            "ztide couldn't reach GitHub with the sign-in it has."
         );
         assert_eq!(
             body("no git remotes found", None),

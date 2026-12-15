@@ -371,6 +371,7 @@ pub struct FsChange {
 #[derive(Serialize, Clone)]
 pub struct GitChange {
     pub root: String,
+    pub revision: u64,
 }
 
 // ---------- git state: watched, not polled ----------
@@ -447,7 +448,7 @@ pub(crate) fn touches_git_state(path: &str) -> bool {
     };
     // A linked worktree's HEAD and index live at
     // `<main>/.git/worktrees/<name>/HEAD`; strip that middle so the same match
-    // covers worktrees, which is most of Canopy's usage.
+    // covers worktrees, which is most of ztide's usage.
     let rest = rest
         .strip_prefix("worktrees/")
         .and_then(|r| r.split_once('/'))
@@ -529,7 +530,17 @@ fn queue_watch_event<R: tauri::Runtime>(
             };
 
             if batch.git_dirty {
-                let _ = app.emit("git:change", GitChange { root: root.clone() });
+                use std::sync::atomic::{AtomicU64, Ordering};
+
+                static REVISION: AtomicU64 = AtomicU64::new(0);
+                let revision = REVISION.fetch_add(1, Ordering::Relaxed);
+                let _ = app.emit(
+                    "git:change",
+                    GitChange {
+                        root: root.clone(),
+                        revision,
+                    },
+                );
             }
             if !batch.paths.is_empty() || batch.overflow {
                 let mut paths: Vec<String> = batch.paths.into_iter().collect();
@@ -737,7 +748,7 @@ pub async fn workspace_add(
     // A linked worktree keeps no state of its own: its `.git` is a file, and
     // HEAD, the index and every ref live in the main checkout's `.git`, outside
     // this root. Without a second watch there, a branch switch or a commit made
-    // in a worktree — which is how Canopy is normally used — would be invisible
+    // in a worktree — which is how ztide is normally used — would be invisible
     // to the watcher, and the panels would be back to polling for it.
     if let Some(git_dir) = crate::git::common_dir(&canonical) {
         if !git_dir.starts_with(&canonical) {
@@ -915,6 +926,26 @@ pub async fn fs_write_file(
     std::fs::write(&file, content).map_err(|e| e.to_string())
 }
 
+/// Grava bytes (base64) num arquivo do projeto, criando as pastas que
+/// faltarem. É o caminho das imagens coladas no editor; o texto continua em
+/// `fs_write_file`. Mesmo escopo de `fs_write_file`.
+#[tauri::command]
+pub async fn fs_write_bytes(
+    state: State<'_, WorkspaceManager>,
+    path: String,
+    data_base64: String,
+) -> Result<(), String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let file = check_scope(&state, Path::new(&path))?;
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&file, bytes).map_err(|e| e.to_string())
+}
+
 /// Files that change what an agent, git or an editor task runner executes
 /// next. An ACP agent may not write these through `fs/write_text_file`; the
 /// check runs on the symlink-resolved path, so a link into one does not help.
@@ -1070,52 +1101,69 @@ pub async fn git_status(
     // run it on every `git:change`. `blocking::io` is what git.rs already uses
     // ~15 times for exactly this; fsx.rs had none.
     crate::blocking::io(move || {
-        let top = match crate::process_capture::output(
-            git_ro(&dir).args(["rev-parse", "--show-toplevel"]),
-            crate::process_capture::DEFAULT_STREAM_MAX,
-        ) {
-            Ok(out) if out.status.success() => {
-                PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string())
-            }
-            _ => return Ok(GitStatus::default()),
-        };
-        let mut branch_command = git_ro(&dir);
-        branch_command.args(["rev-parse", "--abbrev-ref", "HEAD"]);
-        let branch = crate::process_capture::output(
-            &mut branch_command,
-            crate::process_capture::DEFAULT_STREAM_MAX,
-        )
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-        let out = crate::process_capture::output(
-            git_ro(&dir).args(["status", "--porcelain", "-z", "--ignored"]),
-            crate::process_capture::DEFAULT_STREAM_MAX,
-        )?;
-        crate::process_capture::reject_truncated(&out, "workspace git status")?;
-        let raw = String::from_utf8_lossy(&out.stdout);
-        let mut entries = Vec::new();
-        let mut parts = raw.split('\0').peekable();
-        while let Some(part) = parts.next() {
-            if part.len() < 4 {
-                continue;
-            }
-            let status = part[..2].to_string();
-            let rel = &part[3..];
-            // rename/copy entries carry a second NUL-separated origin path
-            if status.starts_with('R') || status.starts_with('C') {
-                parts.next();
-            }
-            entries.push(GitEntry {
-                status,
-                path: top.join(rel).to_string_lossy().to_string(),
-            });
+        let own = repo_status(&dir)?;
+        if own.is_repo {
+            return Ok(own);
         }
-        Ok(GitStatus {
-            is_repo: true,
-            branch,
-            entries,
-        })
+        // A folder of repos shows their changes together. No branch: it has none.
+        let mut all = GitStatus::default();
+        for repo in crate::git::child_repos(&dir) {
+            // One broken checkout must not hide the others' changes.
+            if let Ok(status) = repo_status(&repo) {
+                all.is_repo |= status.is_repo;
+                all.entries.extend(status.entries);
+            }
+        }
+        Ok(all)
+    })
+}
+
+fn repo_status(dir: &Path) -> Result<GitStatus, String> {
+    let top = match crate::process_capture::output(
+        git_ro(dir).args(["rev-parse", "--show-toplevel"]),
+        crate::process_capture::DEFAULT_STREAM_MAX,
+    ) {
+        Ok(out) if out.status.success() => {
+            PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        }
+        _ => return Ok(GitStatus::default()),
+    };
+    let mut branch_command = git_ro(dir);
+    branch_command.args(["rev-parse", "--abbrev-ref", "HEAD"]);
+    let branch = crate::process_capture::output(
+        &mut branch_command,
+        crate::process_capture::DEFAULT_STREAM_MAX,
+    )
+    .ok()
+    .filter(|o| o.status.success())
+    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let out = crate::process_capture::output(
+        git_ro(dir).args(["status", "--porcelain", "-z", "--ignored"]),
+        crate::process_capture::DEFAULT_STREAM_MAX,
+    )?;
+    crate::process_capture::reject_truncated(&out, "workspace git status")?;
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let mut entries = Vec::new();
+    let mut parts = raw.split('\0').peekable();
+    while let Some(part) = parts.next() {
+        if part.len() < 4 {
+            continue;
+        }
+        let status = part[..2].to_string();
+        let rel = &part[3..];
+        // rename/copy entries carry a second NUL-separated origin path
+        if status.starts_with('R') || status.starts_with('C') {
+            parts.next();
+        }
+        entries.push(GitEntry {
+            status,
+            path: top.join(rel).to_string_lossy().to_string(),
+        });
+    }
+    Ok(GitStatus {
+        is_repo: true,
+        branch,
+        entries,
     })
 }
 
@@ -1201,7 +1249,7 @@ fn store_load_from(path: &Path) -> Result<String, String> {
         match std::fs::read_to_string(candidate) {
             Ok(body) if workspace_body_valid(&body) => Ok(Some(body)),
             Ok(_) => Err(format!(
-                "{} is not a valid Canopy workspace",
+                "{} is not a valid ztide workspace",
                 candidate.display()
             )),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -1235,7 +1283,7 @@ fn store_save_to(path: &Path, data: &str) -> Result<(), String> {
     use std::io::Write;
 
     if !workspace_body_valid(data) {
-        return Err("refusing to persist an invalid Canopy workspace".into());
+        return Err("refusing to persist an invalid ztide workspace".into());
     }
     let parent = path
         .parent()
@@ -1385,7 +1433,7 @@ const SKIP_DIRS: &[&str] = &[
     ".idea",
 ];
 
-/// Canopy's own directory inside a project — screenshots a micro-task was
+/// ztide's own directory inside a project — screenshots a micro-task was
 /// briefed with, the briefs themselves. Projects gitignore it, and they are
 /// right to: it is generated. But it is generated *by the user's own actions in
 /// this app*, so it is the one ignored tree that has to stay findable, and it
@@ -1451,7 +1499,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>, limit: usize) {
     walk_plain(&dir.join(CANOPY_DIR), out, limit, 0);
 }
 
-/// Everything under `dir`, ignore files disregarded. Only Canopy's own
+/// Everything under `dir`, ignore files disregarded. Only ztide's own
 /// directory is walked this way.
 fn walk_plain(dir: &Path, out: &mut Vec<PathBuf>, limit: usize, depth: usize) {
     if out.len() >= limit || depth > MAX_DEPTH {
@@ -1872,7 +1920,7 @@ pub async fn fs_open_link_folder(path: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut c = std::process::Command::new("open");
-        // A folder with an extension may be a bundle (`Canopy.app`), which
+        // A folder with an extension may be a bundle (`ztide.app`), which
         // `open` would launch: show it in its folder instead.
         if folder.extension().is_some() {
             c.arg("-R");
@@ -2471,7 +2519,7 @@ mod tests {
         write(&root.join("secret.txt"), "shhh");
         write(&root.join("node_modules/pkg/index.js"), "dep");
         write(&root.join(".git/config"), "[core]");
-        // Canopy's own: a screenshot a micro-task was briefed with. Ignored by
+        // ztide's own: a screenshot a micro-task was briefed with. Ignored by
         // the project, and findable anyway — the user made it from in here.
         write(&root.join(".canopy/spot/brief-1700.md"), "the brief");
 

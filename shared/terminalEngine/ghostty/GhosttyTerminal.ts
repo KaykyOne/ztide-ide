@@ -262,6 +262,7 @@ export class GhosttyTerminal {
   private thumb: HTMLElement | null = null;
   private raf = 0;
   private needsFull = true;
+  private renderVisible = true;
   private paintedSeq = 0;
   private paintedCursorRow = -1;
   private cursorDirty = false;
@@ -1711,7 +1712,7 @@ export class GhosttyTerminal {
   }
 
   private syncBlink(): void {
-    const want = this.focused && !this.disposed;
+    const want = this.renderVisible && this.focused && !this.disposed;
     if (want && !this.blinkTimer) {
       this.blinkTimer = setInterval(() => {
         if (!this.options.cursorBlink && !this.cursorState[4]) {
@@ -1731,8 +1732,22 @@ export class GhosttyTerminal {
     }
   }
 
+  setRenderVisible(visible: boolean): void {
+    if (this.disposed || this.renderVisible === visible) return;
+    this.renderVisible = visible;
+    this.syncBlink();
+    if (visible) {
+      this.refresh();
+      return;
+    }
+    this.element?.ownerDocument.defaultView?.cancelAnimationFrame(this.raf);
+    this.raf = 0;
+    if (this.syncTimer) clearTimeout(this.syncTimer);
+    this.syncTimer = null;
+  }
+
   private requestPaint(): void {
-    if (this.raf || this.disposed || !this.renderer) return;
+    if (!this.renderVisible || this.raf || this.disposed || !this.renderer) return;
     const view = this.element?.ownerDocument.defaultView;
     if (!view) return;
     this.raf = view.requestAnimationFrame(() => {
