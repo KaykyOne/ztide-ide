@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { StatusBar } from "./StatusBar";
+import { OPEN_USAGE, StatusBar } from "./StatusBar";
 import { BranchSwitchProvider } from "../useBranchSwitch";
 import * as ipc from "../ipc";
 import { modelSwitchFor } from "../agentModels";
 import type { AgentEventEntry } from "../types";
-import { getSettings, updateSettings } from "../settings";
+import { getSettings } from "../settings";
 
 vi.mock("../ipc", () => ({
   gitStatus: vi.fn(),
@@ -234,92 +234,33 @@ describe("the tray's base-branch chip", () => {
   });
 });
 
-describe("the tray's plan chip", () => {
-  const claudePlan = {
-    agent: "claude",
-    plan: "default_claude_max_20x",
-    windows: [
-      { label: "5h", used_percent: 18, resets_at: null },
-      { label: "7d", used_percent: 52, resets_at: null },
-    ],
+describe("the tray's usage item", () => {
+  const plan = (agent: string, used: number) => ({
+    agent,
+    profile: "default",
+    plan: null,
+    windows: [{ label: "5h", used_percent: used, resets_at: null }],
     credits: null,
     observed: Math.floor(Date.now() / 1000),
-  };
+  });
 
-  it("shows the headroom of the CLI in front", async () => {
-    vi.mocked(ipc.planUsage).mockResolvedValue([claudePlan] as never);
+  it("sums up every agent's plan, with no money, and opens the usage tab", async () => {
+    vi.mocked(ipc.planUsage).mockResolvedValue([plan("claude", 33), plan("codex", 3)] as never);
+    const opened = vi.fn();
+    window.addEventListener(OPEN_USAGE, opened);
+    render(<StatusBar {...base} events={[]} agentId={null} />);
+    const item = await screen.findByText(/33%.*3%/);
+    expect(item.textContent).not.toMatch(/\$/);
+    fireEvent.click(item);
+    expect(opened).toHaveBeenCalledOnce();
+    window.removeEventListener(OPEN_USAGE, opened);
+  });
+
+  it("shows nothing while no agent has reported a plan", async () => {
+    vi.mocked(ipc.planUsage).mockResolvedValue([]);
     render(<StatusBar {...base} events={[]} agentId="claude" />);
-    expect(await screen.findByText("7d 52% · 5h 18%")).toBeTruthy();
-  });
-
-  it("requests the active Codex session's own limit snapshot", async () => {
-    const codexPlan = {
-      ...claudePlan,
-      agent: "codex",
-      plan: "pro",
-      windows: [{ label: "7d", used_percent: 39, resets_at: null }],
-    };
-    vi.mocked(ipc.planUsage).mockResolvedValue([codexPlan] as never);
-    render(
-      <StatusBar
-        {...base}
-        events={[]}
-        agentId="codex"
-        activePtyId={9}
-        activeSessionId="019fe3a6-5c29-7d62-a51d-9803afc76843"
-      />,
-    );
-    expect(await screen.findByText("7d 39%")).toBeTruthy();
-    expect(ipc.planUsage).toHaveBeenCalledWith(
-      "019fe3a6-5c29-7d62-a51d-9803afc76843",
-    );
-  });
-
-  it("does not guess Codex usage before the active session is identified", async () => {
-    render(
-      <StatusBar {...base} events={[]} agentId="codex" activePtyId={9} />,
-    );
-    await screen.findByText(/main/);
-    expect(ipc.planUsage).not.toHaveBeenCalled();
-    expect(screen.queryByText(/^7d /)).toBeNull();
-  });
-
-  // The important negative: a chip belonging to another CLI is worse than no
-  // chip, because it looks authoritative.
-  it("shows nothing for a CLI that reports no plan", async () => {
-    vi.mocked(ipc.planUsage).mockResolvedValue([claudePlan] as never);
-    render(<StatusBar {...base} events={[]} agentId="amp" />);
-    await screen.findByText(/main/);
-    expect(screen.queryByText(/52%/)).toBeNull();
-  });
-
-  // The incident: the front terminal ran under Default, whose reading was
-  // days old, while VJ was the selected account. The chip showed Default's
-  // numbers with "2d ago".
-  it("shows the selected account only, and -- when it has no reading", async () => {
-    updateSettings({ activeProfile: "vj" });
-    try {
-      const old = { ...claudePlan, profile: "default", observed: Math.floor(Date.now() / 1000) - 2 * 86400 };
-      vi.mocked(ipc.planUsage).mockResolvedValue([old] as never);
-      const { unmount } = render(<StatusBar {...base} events={[]} agentId="claude" agentProfile="default" />);
-      expect(await screen.findByText("--")).toBeTruthy();
-      expect(screen.queryByText(/52%|ago/)).toBeNull();
-      unmount();
-      vi.mocked(ipc.planUsage).mockResolvedValue([old, { ...claudePlan, profile: "vj", windows: [{ label: "7d", used_percent: 44, resets_at: null }] }] as never);
-      render(<StatusBar {...base} events={[]} agentId="claude" agentProfile="default" />);
-      expect(await screen.findByText("7d 44%")).toBeTruthy();
-    } finally {
-      updateSettings({ activeProfile: "default" });
-    }
-  });
-
-  it("escalates once a window is nearly spent", async () => {
-    vi.mocked(ipc.planUsage).mockResolvedValue([
-      { ...claudePlan, windows: [{ label: "7d", used_percent: 96, resets_at: null }] },
-    ] as never);
-    render(<StatusBar {...base} events={[]} agentId="claude" />);
-    const chip = await screen.findByText("7d 96%");
-    expect(chip.className).toContain("is-critical");
+    await Promise.resolve();
+    expect(document.querySelector(".status-usage")).toBeNull();
   });
 });
 
@@ -441,61 +382,6 @@ describe("the tray's model control", () => {
 // Its numbers come off the session row in opencode's store instead, billed
 // cost included, which for a custom provider (Azure) is the only cost there is.
 describe("the tray's numbers for a store-backed CLI", () => {
-  const ocEvent = (sessionId: string, pty = 9): AgentEventEntry =>
-    ({
-      ts: 1,
-      data: {
-        sessionId,
-        cwd: "/tmp/scratch-worktree", // deliberately outside the project roots
-        pty,
-        event: "Stop",
-        tool: "",
-        agent: "opencode",
-      },
-    }) satisfies AgentEventEntry;
-
-  it("shows the store's tokens and the CLI's own billed cost, unhedged", async () => {
-    vi.mocked(ipc.opencodeSessionStats).mockResolvedValue({
-      model: "gpt-5.6-sol",
-      input_tokens: 369,
-      output_tokens: 64310,
-      cache_read_tokens: 2500000,
-      cache_creation_tokens: 0,
-      turns: 130,
-      cost: 19.31,
-    });
-    render(
-      <StatusBar {...base} events={[ocEvent("ses_billed")]} activePtyId={9} modelSwitch={null} />,
-    );
-    const chip = await screen.findByText("$19.31");
-    // Billed, not estimated: no "~", and the tooltip says whose figure it is.
-    expect(chip.textContent).not.toContain("~");
-    expect(chip.getAttribute("title")).toMatch(/^Session cost, as billed by the CLI/);
-    expect(screen.getByTitle(/130 turns/)).toBeTruthy();
-    expect(ipc.opencodeSessionStats).toHaveBeenCalledWith("ses_billed");
-    // No transcript was ever guessed at for it.
-    expect(ipc.claudeSessionStats).not.toHaveBeenCalled();
-  });
-
-  it("falls back to the price-table estimate when the store has no cost", async () => {
-    // A subscription-billed model: opencode records 0, the reader sends null.
-    vi.mocked(ipc.opencodeSessionStats).mockResolvedValue({
-      model: "gpt-5.6-sol",
-      input_tokens: 1000000,
-      output_tokens: 0,
-      cache_read_tokens: 0,
-      cache_creation_tokens: 0,
-      turns: 3,
-      cost: null,
-    });
-    render(
-      <StatusBar {...base} events={[ocEvent("ses_free")]} activePtyId={9} modelSwitch={null} />,
-    );
-    // $5/MTok input for the gpt-5.6 family, hedged as every estimate is.
-    const chip = await screen.findByText("~$5.00");
-    expect(chip.getAttribute("title")).toMatch(/^Estimated session cost/);
-  });
-
   it("never reads the store for a terminal that isn't opencode's", async () => {
     render(
       <StatusBar {...base} events={[claudeEvent(7)]} activePtyId={9} modelSwitch={null} />,
@@ -855,6 +741,6 @@ it('shows the exact active Codex session model and totals rather than another ac
  const row={agent:'codex',session_id:'active-rollout',profile:'work',cwd:'/workspace',title:null,model:'gpt-6.1-sol',input_tokens:100,output_tokens:200,cache_read_tokens:0,cache_creation_tokens:0,cost:null,turns:7,updated:1,supported:true};
  vi.mocked(ipc.agentUsage).mockResolvedValue([{...row,profile:'default',model:'wrong-account'},{...row,session_id:'other',model:'wrong-session'},row]);
  render(<StatusBar {...base} events={[]} agentId="codex" agentProfile="work" activeSessionId="active-rollout" activePtyId={9} modelSwitch={null}/>);
- expect(await screen.findByTitle(/7 turns/)).toBeTruthy();
+ expect(await screen.findByText(/gpt-6\.1-sol/)).toBeTruthy();
  expect(screen.queryByText('wrong-account')).toBeNull();expect(screen.queryByText('wrong-session')).toBeNull();
 });

@@ -205,6 +205,8 @@ dbus-secret-service = { version = "4.1", default-features = false }
 # tree rather than resolving a second copy; cairo-rs is what the snapshot's
 # surface comes back as, at the 0.18 series webkit2gtk 2.0 depends on.
 webkit2gtk = "=2.0.2"
+# menu_keys.rs: key presses on the window, at the series wry and tao use.
+gtk = "0.18"
 cairo-rs = { version = "0.18", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 

@@ -45,14 +45,14 @@ const EXPECTED:Record<string,string[]>={
   "brain":["Agent awareness", "Automatic brain work", "Brain", "Brain spending", "Features not using your brain", "Memory allowance maximums", "Memory monitoring prompts"],
   "clipboard":["Clipboard history", "How much to keep", "Keep what I copy", "Passwords and keys", "The history", "Where it's kept"],
   "dictation":["Indicator", "Key", "Language", "Live preview", "Model", "Mute while recording", "Recent dictation", "Shortcut", "Trigger"],
-  "editor":["File associations", "Font and cursor", "Keyboard shortcuts"],
+  "editor":["Auto Save", "File associations", "Font and cursor", "Keyboard shortcuts"],
   "mascot":["Mascot"],
   "notifications":["Ask for attention", "Notification pop-ups"],
   "privacy":["Files outside projects"],
   "rules":["Rules"],
   "sessions":["At the budget", "Ctrl+Tab switching", "Hibernate idle agents", "Live agents per project", "New agents get a workspace", "Prototype session cap", "Restore sessions I close", "Session budget", "Set up new workspaces", "Settle into Idle after", "Spend & outcomes", "Stack tabs by status", "Workspace ports"],
   "spotsearch":["Conversations to index", "Keep history for", "Scope", "Terminal scrollback", "The index"],
-  "terminal":["Automatic session names", "Benchmark engines", "Engine", "Font and cursor", "Keep terminals running after quit", "Scrollback", "Show engine stats"],
+  "terminal":["Automatic session names", "Benchmark engines", "Engine", "Font and cursor", "Keep terminals running after quit", "Onde abrir novos terminais", "Scrollback", "Show engine stats"],
 };
 
 describe('the settings index',()=>{
@@ -68,7 +68,7 @@ describe('the settings index',()=>{
     for(const r of itemsInSource())(found[r.tab]??=[]).push(r.name);
     for(const tab of Object.keys(found))found[tab].sort();
     expect(found).toEqual(EXPECTED);
-    expect(Object.values(found).flat().length).toBe(75);// none lost, none doubled
+    expect(Object.values(found).flat().length).toBe(77);// none lost, none doubled
   });
   it('shows each setting\'s current description, so a reworded one cannot leave search showing the old text',()=>{
     const stale:string[]=[];

@@ -43,6 +43,7 @@ describe("ActivityRail", () => {
       "Source control & Review — Pull requests — every open project, one list",
       "Source control & Review — Issues — GitHub, Linear, …",
       "Work — Agents — every live session, by project",
+      "Work — DevBrain — tarefas, skills e notas do projeto",
       "Work — Tasks — one-shot agent jobs",
       "Work — Scratchpad — thoughts, ideas and to-dos you'll pick up later",
       "Work — Research — what's been investigated, and what shipped from it",
@@ -118,7 +119,7 @@ describe("ActivityRail", () => {
     it("draws the 8x8 twins for every icon in the rail", () => {
       document.documentElement.dataset.theme = "pixel";
       const { container } = render(<ActivityRail {...props} />);
-      expect(boxes(container)).toEqual(Array(14).fill("0 0 8 8"));
+      expect(boxes(container)).toEqual(Array(15).fill("0 0 8 8"));
     });
 
     it("swaps back and forth when the skin changes under it", () => {

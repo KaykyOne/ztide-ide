@@ -299,6 +299,12 @@
       }
     },
     {
+      "id": "toggle-terminal-panel",
+      "label": "Mostrar/ocultar o painel de terminal",
+      "surface": "app",
+      "chord": { "mods": ["Mod"], "key": "KeyJ" }
+    },
+    {
       "id": "split-pane-right",
       "label": "Split pane right and choose an agent",
       "surface": "app",

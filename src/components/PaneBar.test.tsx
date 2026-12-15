@@ -432,3 +432,29 @@ describe("the appear animation", () => {
     expect(cls("c")).toContain("tab-new");
   });
 });
+
+describe("PaneBar middle click", () => {
+  it("closes a tab on middle click and not on left click", () => {
+    const onCloseTab = vi.fn();
+    const onSelectTab = vi.fn();
+    const groups = [run("tabs", [term("t1", "zsh"), term("t2", "bash")])];
+    render(paneBar({ tabGroups: groups, onCloseTab, onSelectTab }));
+    const tab = document.querySelector<HTMLElement>('[data-flip-id="t2"]')!;
+    fireEvent.click(tab, { button: 0 });
+    expect(onCloseTab).not.toHaveBeenCalled();
+    fireEvent(tab, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    expect(onCloseTab).toHaveBeenCalledWith("t2");
+  });
+});
+
+describe("PaneBar tab width toggle", () => {
+  it("fits tabs by default and switches to scrolling", () => {
+    localStorage.clear();
+    const { container } = render(paneBar({ tabGroups: [run("tabs", [term("t1", "zsh")])] }));
+    const strip = container.querySelector(".tabs")!;
+    expect(strip.classList.contains("tabs-fit")).toBe(true);
+    fireEvent.click(screen.getByTitle("Rolar abas lateralmente"));
+    expect(strip.classList.contains("tabs-fit")).toBe(false);
+    localStorage.clear();
+  });
+});

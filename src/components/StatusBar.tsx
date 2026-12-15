@@ -1,4 +1,6 @@
 import { fixedNumber } from "../format";
+import { pathsOverlap } from "../claims";
+import { watchedGitStatus } from "../watchedGitStatus";
 // Bottom status tray: git branch, base-branch drift, running agent, model,
 // tokens, estimated cost. Token/model data comes from Claude Code session
 // transcripts (path arrives via hook events); cost is an estimate from a
@@ -35,8 +37,10 @@ import { fmtTokens } from "../format";
 import { formatDeepLink } from "../deepLinks";
 import { setBounded } from "../boundedMap";
 import * as ipc from "../ipc";
-import { estimateCost, sessionCost } from "../pricing";
-import { chipLabel, planFor, planTone, tooltip } from "../planUsage";
+import { usageSummary } from "../planUsage";
+
+/** Opens the usage tab in the project in front (ProjectView listens). */
+export const OPEN_USAGE = "ztide:open-usage";
 import { BrainChip } from "./BrainChip";
 import { accountSummary } from "../accountState";
 import {
@@ -388,14 +392,10 @@ export const StatusBar = memo(function StatusBar({
     // guess can only repeat the bug this chip is meant to avoid. Wait for the
     // hook/resume binding instead of showing another tab's authoritative-looking
     // percentage in the meantime.
-    const needsSession = Boolean(
-      agentCliFor(agentId)?.capabilities?.planUsageRequiresSession,
-    );
-    if (needsSession && !activeSessionId) return;
     let cancelled = false;
     const pull = () =>
       void ipc
-        .planUsage(needsSession ? activeSessionId : null)
+        .planUsage(null)
         .then((p) => {
           if (!cancelled) setPlans(p);
         })
@@ -406,25 +406,13 @@ export const StatusBar = memo(function StatusBar({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [visible, agentId, activeSessionId]);
+  }, [visible]);
   // The chip reports the selected account (the switcher beside it), never the
   // front terminal's other account or its days-old reading.
   const [launchAccount, setLaunchAccount] = useState(activeProfile());
-  const plan = useMemo(
-    () => planFor(plans, agentId, launchAccount),
-    [plans, agentId, launchAccount],
-  );
-  // This CLI reports limits for some account, so the selected one gets a
-  // chip even without a reading ("--"); a CLI with no plan concept gets none.
-  const reportsPlan = Boolean(agentId && plans.some((p) => p.agent === agentId));
-  const [accountLabels, setAccountLabels] = useState<Record<string, string>>({});
   useEffect(() => {
     const pull = () => {
       setLaunchAccount(activeProfile());
-      void ipc
-        .profilesList()
-        .then((list) => setAccountLabels(Object.fromEntries(list.map((p) => [p.id, p.label]))))
-        .catch(() => {});
     };
     pull();
     window.addEventListener(PROFILE_CHANGE_EVENT, pull);
@@ -510,11 +498,12 @@ export const StatusBar = memo(function StatusBar({
     // Clear the previous tab's branch while this checkout loads.
     setBranch(null);
     setDirty(0);
-    const refresh = () => {
-      void ipc
-        .gitStatus(repo)
+    let latestRead = 0;
+    const refresh = (revision?: number) => {
+      const read = ++latestRead;
+      void watchedGitStatus(repo, revision)
         .then((s) => {
-          if (cancelled) return;
+          if (cancelled || read !== latestRead) return;
           setBranch(s.branch);
           setDirty(s.entries.filter((e) => e.status !== "!!").length);
         })
@@ -525,7 +514,9 @@ export const StatusBar = memo(function StatusBar({
     // watcher says when there is something to ask about, so an idle project now
     // spawns nothing at all — and a change shows up in a beat rather than up to
     // ten seconds late.
-    const sub = ipc.onGitChange(refresh);
+    const sub = ipc.onGitChange(({ root, revision }) => {
+      if (!cancelled && pathsOverlap(root, repo)) refresh(revision);
+    });
     return () => {
       cancelled = true;
       void sub.then((fn) => fn());
@@ -571,7 +562,9 @@ export const StatusBar = memo(function StatusBar({
       lastFetchAt.set(repo, Date.now());
       run(true);
     }, PROBE_INTERVAL_MS);
-    const sub = ipc.onGitChange(() => run(false));
+    const sub = ipc.onGitChange(({ root }) => {
+      if (!cancelled && pathsOverlap(root, repo)) run(false);
+    });
     return () => {
       cancelled = true;
       clearInterval(timer);
@@ -752,14 +745,6 @@ export const StatusBar = memo(function StatusBar({
   // The store's `cost` is the CLI's own billed figure — for a custom provider
   // (an Azure deployment, say) it is the only cost that exists, since the
   // price table has no row to estimate such a model from.
-  const shown = stats ?? storeStats;
-  const hasTokens = !!shown && (shown.input_tokens > 0 || shown.output_tokens > 0);
-  const billed = !stats && storeStats?.cost != null;
-  const cost = stats
-    ? estimateCost(stats)
-    : storeStats
-      ? sessionCost(storeStats)
-      : null;
   const activeModel = stats?.model ?? eventModel ?? storeStats?.model;
   const modelLabel = activeModel
     ?.replace(/^claude-/, "")
@@ -1107,17 +1092,6 @@ export const StatusBar = memo(function StatusBar({
                   0,
                 );
                 const usRecv = usage.reduce((n, u) => n + u.output_tokens, 0);
-                let usCost = 0;
-                let usEst = false;
-                let usPriced = false;
-                for (const u of usage) {
-                  const c = sessionCost(u);
-                  if (c != null) {
-                    usCost += c;
-                    usPriced = true;
-                    if (u.cost == null) usEst = true;
-                  }
-                }
                 return (
                   <>
                     {!app.includes_webviews && (
@@ -1171,11 +1145,9 @@ export const StatusBar = memo(function StatusBar({
                         className="bd-head bd-usage"
                         title="Tokens sent/received and estimated cost across every session ztide tracks (all CLIs)"
                       >
-                        <span>Tokens · cost · all CLIs</span>
+                        <span>Tokens · all CLIs</span>
                         <span className="bd-nums">
                           ↑{fmtTokens(usSent)} ↓{fmtTokens(usRecv)}
-                          {usPriced &&
-                            ` · ${usEst ? "~" : ""}$${fixedNumber(usCost, 2)}`}
                         </span>
                       </div>
                     )}
@@ -1429,35 +1401,15 @@ export const StatusBar = memo(function StatusBar({
           ]}
         />
       )}
-      {/* Spend, with the session's tokens in its tooltip rather than as a
-          second chip of numbers beside it. */}
-      {(cost != null || hasTokens) && (
-        <span
-          className="status-item status-cost"
-          title={[
-            cost == null ? "" : billed ? "Session cost, as billed by the CLI" : "Estimated session cost",
-            hasTokens
-              ? `↑${fmtTokens(shown!.input_tokens + shown!.cache_creation_tokens, true)} ↓${fmtTokens(shown!.output_tokens, true)} tokens · ${shown!.turns} turns`
-              : "",
-          ].filter(Boolean).join("\n")}
+      {/* Plan use for every agent that reports it; the tab has the detail. */}
+      {plans.length > 0 && (
+        <button
+          className="status-item status-plan status-usage"
+          title="Quanto do limite das IAs já foi usado"
+          onClick={() => window.dispatchEvent(new Event(OPEN_USAGE))}
         >
-          {cost != null
-            ? `${billed ? "" : "~"}$${fixedNumber(cost, 2)}`
-            : `${fmtTokens(shown!.input_tokens + shown!.cache_creation_tokens + shown!.output_tokens, true)} tokens`}
-        </span>
-      )}
-      {/* Plan headroom, right of spend: the two answer different questions —
-          what this session cost vs how much of the subscription is left — and
-          only the CLIs that genuinely report limits get a chip. A CLI with no
-          plan concept, or one that has not seen an API response yet, shows
-          nothing rather than a 0% that would read as "plenty left". */}
-      {reportsPlan && (
-        <span
-          className={`status-item status-plan is-${plan ? planTone(plan) : "normal"}`}
-          title={`${accountLabels[launchAccount] ?? launchAccount}'s plan\n${plan ? tooltip(plan) : "No reading for this account yet"}`}
-        >
-          {chipLabel(plan)}
-        </span>
+          {usageSummary(plans, (agent) => agentCliFor(agent)?.name ?? agent, launchAccount)}
+        </button>
       )}
       {/* The brain: which CLI powers ztide's features, whether it answers, and
           what those features spent on the plan beside it today. */}

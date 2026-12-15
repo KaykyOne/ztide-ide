@@ -7,6 +7,7 @@
 // desktop-only luxury — and the folder glyph, which is the rail's own icon so
 // the folder in the tree and the folder on the rail beside it are one shape.
 import * as ipc from "../ipc";
+import { watchedGitStatus } from "../watchedGitStatus";
 import { FileTree as SharedFileTree, type FileTreeFs } from "../../shared/FileTree";
 import { fileIconUrl } from "./fileIcons";
 import { FilesIcon } from "./icons";
@@ -22,7 +23,7 @@ export type { FileTreeFs } from "../../shared/FileTree";
  *  the way in — the module blew up at import time otherwise. */
 const localFs: FileTreeFs = {
   readDir: (path) => ipc.fsReadDir(path),
-  gitStatus: (root) => ipc.gitStatus(root),
+  gitStatus: watchedGitStatus,
   onFsChange: (cb) => ipc.onFsChange(cb),
   onGitChange: (cb) => ipc.onGitChange(cb),
   createFile: (path) => ipc.fsCreateFile(path),

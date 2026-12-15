@@ -78,6 +78,8 @@ export interface TermLike {
   clear(): void;
   resize(cols: number, rows: number): void;
   refresh(start: number, end: number): void;
+  /** Suspend canvas rendering without stopping writes or changing the buffer. */
+  setRenderVisible?(visible: boolean): void;
   hasSelection(): boolean;
   getSelection(): string;
   selectAll(): void;

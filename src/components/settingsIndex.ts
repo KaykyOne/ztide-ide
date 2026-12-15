@@ -63,7 +63,9 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   { tab: "sessions", name: "Workspace ports", desc: "Base port. Each workspace takes the next free one.", keywords: ["ports", "dev server", "localhost", "conflict"] },
   { tab: "editor", name: "Keyboard shortcuts", tag: "Cross-platform", keywords: ["hotkeys", "keybindings", "chords", "keys"] },
   { tab: "editor", name: "Font and cursor", desc: "Monospace fonts found on this machine.", tag: "New files only", keywords: ["font size", "typeface", "cursor style", "blink", "line height"] },
+  { tab: "editor", name: "Auto Save", desc: "Salva sozinho os arquivos abertos. Também liga/desliga pelo menu da barra de título.", keywords: ["autosave", "salvar", "save", "automático"] },
   { tab: "editor", name: "File associations", desc: "Which language each file type is highlighted as.", keywords: ["syntax", "language", "highlighting", "extensions", "monaco"] },
+  { tab: "terminal", name: "Onde abrir novos terminais", desc: "Painel embaixo (Ctrl+J), como no VS Code, ou como aba. Agentes sempre abrem em aba.", keywords: ["panel", "painel", "bottom", "vscode", "ctrl+j", "terminal location"] },
   { tab: "terminal", name: "Automatic session names", desc: "Agent callsign words.", tag: "New terminals only", keywords: ["titles", "rename", "tab names"] },
   { tab: "terminal", name: "Font and cursor", desc: "Monospace fonts found on this machine.", tag: "New terminals only", keywords: ["font size", "typeface", "cursor style", "blink", "line height"] },
   { tab: "terminal", name: "Engine", desc: "Ghostty is ztide's own terminal. New terminals only.", tag: "Beta", keywords: ["ghostty", "xterm", "classic", "renderer", "native terminal", "beta"] },
@@ -95,6 +97,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   // Panels that are not made of Item rows.
   { tab: "integrations", name: "GitHub, Slack and other connections", keywords: ["github", "gh", "git", "slack", "linear", "jira", "connect", "oauth", "login"], panel: true },
   { tab: "browser", name: "Preview browser", keywords: ["chrome", "embedded", "logins", "cookies", "sign out", "profile", "preview"] },
+  { tab: "git", name: "Contas Git", desc: "Contas GitHub/GitLab com a própria chave SSH, usadas ao clonar.", keywords: ["github", "gitlab", "ssh", "chave", "key", "clone", "conta", "account", "git"], panel: true },
   { tab: "browser", name: "Browser and password vault", keywords: ["vault", "passwords", "logins", "cookies", "playwright", "token", "autofill", "browser"], panel: true },
 ];
 /** Where a setting's row lives on the page, so a search result can scroll to it.

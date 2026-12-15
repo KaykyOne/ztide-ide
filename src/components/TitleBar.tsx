@@ -16,10 +16,11 @@ import type { TabDrag } from "../tabDrag";
 // macOS gets the frameless "Overlay" titlebar (set in tauri.conf.json), so our
 // TitleBar becomes the real window titlebar: it must reserve space for the
 // native traffic lights on the left and act as the window drag handle. On
-// Windows/Linux the native bar stays, `titleBarStyle` is ignored, and the
-// class is simply absent — nothing changes there.
+// Linux the window has no frame at all and WindowChrome.tsx supplies its
+// buttons and menu. On Windows the native bar stays.
 import { IS_MAC } from "../platform";
 import { Button } from "./ui";
+import { AppMenuButton, WindowControls } from "./WindowChrome";
 import { projectLens } from "../projectLens";
 import { CAPTURE_MODES, captureModeLabel } from "../pageCapture";
 import {
@@ -288,6 +289,7 @@ function TitleBarImpl({
       }`}
       data-tauri-drag-region
     >
+      <AppMenuButton />
       {/* The strip around the pills is draggable too — the pills/badges/close
           are their own click targets, so they still work. */}
       {buildMode && activeProject ? (
@@ -430,6 +432,7 @@ function TitleBarImpl({
           onClose={menu.close}
         />
       )}
+      <WindowControls />
     </div>
   );
 }

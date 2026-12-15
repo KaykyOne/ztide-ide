@@ -580,6 +580,47 @@ body,
 .titlebar-overlay.titlebar-fullscreen {
   padding-left: 10px;
 }
+
+/* Linux: the window has no frame, so the bar carries its buttons, flush with
+   the corner as a frame's would be. */
+.window-controls {
+  display: flex;
+  flex: none;
+  align-self: stretch;
+  margin-left: 4px;
+}
+.window-controls > button {
+  display: grid;
+  place-content: center;
+  width: 40px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.window-controls > button:hover {
+  color: var(--text);
+  background: var(--bg-raised);
+}
+.window-controls > .window-close:hover {
+  color: #fff;
+  background: var(--danger);
+}
+.titlebar:has(> .window-controls) {
+  padding-right: 0;
+}
+.titlebar-menu {
+  flex: none;
+}
+.ob-top > .window-controls,
+.workspace-load-failure > .window-controls {
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: 36px;
+}
 @keyframes collab-blink {
   0%,
   100% {
@@ -11080,6 +11121,140 @@ body.dragging-tab * {
 }
 .pd-clone-hint {
   color: var(--text-dim);
+  font-size: 12px;
+}
+
+/* Opções do clone: conta, destino e pasta nova, em linhas de rótulo + controle. */
+.pd-clone-opts {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  corner-shape: squircle;
+}
+.pd-clone-opt {
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.pd-clone-opt > span {
+  color: var(--text-dim);
+}
+.pd-clone-dest {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.pd-clone-dest .pd-dir-path {
+  flex: 1;
+  min-width: 0;
+}
+.pd-clone-folder {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  padding: 5px 8px;
+  font-size: 12px;
+}
+.pd-clone-folder:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.pd-clone-note {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+/* Configurações → Contas Git */
+.gitacct {
+  display: grid;
+  gap: 10px;
+}
+.gitacct-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  corner-shape: squircle;
+}
+.gitacct-avatar {
+  flex: 0 0 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 600;
+  font-size: 13px;
+}
+.gitacct-info {
+  flex: 1;
+  min-width: 0;
+}
+.gitacct-title {
+  font-size: 13px;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+.gitacct-user,
+.gitacct-meta {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.gitacct-meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gitacct-form {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-sm);
+  corner-shape: squircle;
+}
+.gitacct-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.gitacct-pubkey {
+  display: grid;
+  gap: 6px;
+}
+.gitacct-pubkey code {
+  display: block;
+  font-size: 11px;
+  padding: 6px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gitacct-gen > span {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.gitacct-actions {
+  align-items: center;
+}
+.gitacct-spacer {
+  flex: 1;
+}
+.gitacct-ok {
+  color: var(--success, var(--accent));
   font-size: 12px;
 }
 
@@ -28177,3 +28352,385 @@ a.btn-sm {
   color: var(--text);
 }
 .startup-recovery p { margin: 0; }
+
+/* ---------- DevBrain panel ---------- */
+
+.devbrain-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 8px 12px;
+  font-size: 12px;
+}
+.devbrain-form p {
+  margin: 0;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+.devbrain-form label:not(.set-inline-check) {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.devbrain-error,
+.devbrain-form .devbrain-error {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.devbrain-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+}
+.devbrain-run {
+  display: flex;
+  gap: 6px;
+  padding: 0 12px 8px;
+}
+.devbrain-doc {
+  display: block;
+  width: 100%;
+  padding: 6px 12px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.devbrain-doc:hover {
+  background: var(--bg-raised);
+}
+.devbrain-doc > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.devbrain-doc > small {
+  color: var(--text-dim);
+}
+.devbrain-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.devbrain-foot > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.devbrain-read {
+  user-select: text;
+}
+.devbrain-summary {
+  width: 100%;
+  height: 180px;
+  padding: 8px;
+  resize: vertical;
+}
+.devbrain-run > span {
+  align-self: center;
+  flex: 1;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.devbrain-new {
+  padding: 2px;
+}
+.devbrain-new .devbrain-summary {
+  height: 130px;
+}
+.devbrain-row {
+  display: flex;
+  gap: 12px;
+}
+.devbrain-row > label {
+  flex: 1;
+  min-width: 0;
+}
+.devbrain-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.devbrain-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 200px;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+}
+.devbrain-file > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.devbrain-file > img {
+  width: 28px;
+  height: 28px;
+  object-fit: cover;
+  border-radius: var(--r-xs);
+}
+
+/* The usage tab (UsageView.tsx): one card per agent and account. */
+.usage-view {
+  height: 100%;
+  overflow: auto;
+  padding: 24px 28px;
+  background: var(--bg);
+  max-width: 720px;
+}
+.usage-view h2 {
+  margin: 0 0 16px;
+  font-size: 16px;
+}
+.usage-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  background: var(--bg-raised);
+}
+.usage-card header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.usage-plan {
+  font-size: 11px;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+.usage-ago {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.usage-window + .usage-window {
+  margin-top: 12px;
+}
+.usage-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.usage-pct {
+  font-variant-numeric: tabular-nums;
+}
+.usage-bar {
+  height: 6px;
+  margin: 6px 0 4px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+.usage-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.usage-bar.is-warn > span {
+  background: var(--warn, #d89614);
+}
+.usage-bar.is-critical > span {
+  background: var(--danger, #dc4c46);
+}
+.usage-reset,
+.usage-empty,
+.usage-note {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.usage-note {
+  margin-top: 4px;
+}
+button.status-usage {
+  background: none;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+button.status-usage:hover {
+  color: var(--text);
+}
+
+/* ---- Painel de terminal (Ctrl+J), embaixo da área de edição ---- */
+.term-panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+.term-panel-resize {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -3px;
+  height: 6px;
+  cursor: row-resize;
+  z-index: 7;
+}
+.term-panel-resize:hover,
+body.term-panel-resizing .term-panel-resize {
+  background: var(--accent);
+  opacity: 0.6;
+}
+body.term-panel-resizing {
+  cursor: row-resize;
+  user-select: none;
+}
+body.term-panel-resizing iframe,
+body.term-panel-resizing .term-host {
+  pointer-events: none;
+}
+.term-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 12px;
+  font-size: 11px;
+  border-bottom: 1px solid var(--border);
+}
+.term-panel-title {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-weight: 600;
+  border-bottom: 1px solid var(--accent);
+  padding: 2px 0;
+}
+.term-panel-cwd {
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.term-panel-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.term-panel-glyph {
+  font-size: 15px;
+  line-height: 1;
+}
+.term-panel-list {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  overflow-y: auto;
+  border-left: 1px solid var(--border);
+  padding: 4px 0;
+}
+.term-panel-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  color: var(--text-dim);
+}
+.term-panel-row:hover {
+  background: var(--bg-raised);
+  color: var(--text);
+}
+.term-panel-row-active {
+  background: var(--accent-soft, var(--bg-raised));
+  color: var(--text);
+}
+/* Terminais divididos do mesmo grupo ficam ligados por um traço, como no VS Code. */
+.term-panel-branch {
+  position: relative;
+  align-self: stretch;
+  width: 8px;
+  flex: 0 0 8px;
+}
+.term-panel-branch-first::before,
+.term-panel-branch-mid::before,
+.term-panel-branch-last::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  border-left: 1px solid var(--text-dim);
+}
+.term-panel-branch-first::before { top: 50%; bottom: -3px; }
+.term-panel-branch-mid::before { top: -3px; bottom: -3px; }
+.term-panel-branch-last::before { top: -3px; bottom: 50%; }
+.term-panel-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.term-panel-row-close {
+  visibility: hidden;
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 11px;
+  padding: 0 2px;
+}
+.term-panel-row:hover .term-panel-row-close {
+  visibility: visible;
+}
+.term-host-panel-split {
+  border-left: 1px solid var(--border);
+}
+/* O cartão de agente acoplado vai até o topo do painel de terminal, não por cima dele. */
+.project-content[data-term-panel] .agent-card--docked {
+  bottom: var(--panel-h);
+}
+
+/* Faixa de abas no modo "ajustar" (setting tabsScroll = false): as abas
+   encolhem para caber na largura em vez de rolar de lado. Cada aba tem no
+   máximo 200px (o .tab base) e no mínimo o bastante para ícone + começo do
+   nome; o título corta com reticências. */
+.tabs-fit {
+  scroll-snap-type: none;
+}
+.tabs-fit .tab-group {
+  flex: 0 1 auto;
+  min-width: 0;
+  scroll-snap-align: none;
+}
+.tabs-fit .tab {
+  flex: 0 1 auto;
+  min-width: 56px;
+}
+.tabs-fit .tab-title {
+  flex: 0 1 auto;
+}
+
+/* Linhas que um agente (ou outro programa) acabou de mudar no disco. */
+.monaco-editor .external-change-flash {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* Coluna do ✓ dos itens liga/desliga: sempre ocupa espaço, marcado ou não. */
+.ctx-check {
+  width: 14px;
+  justify-content: center;
+  color: var(--accent);
+}

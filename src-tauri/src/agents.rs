@@ -337,6 +337,12 @@ fn listening_ports(_pids: &[u32]) -> HashMap<u32, Vec<u16>> {
 /// tree. The only additional refresh is the host-wide memory counters; this
 /// deliberately does not create another process-table walker.
 fn update_terminal_governor(app: &AppHandle, sys: &mut System, stats: &[SessionStats]) {
+    // Off in ztide: the system already ends a runaway process when memory runs
+    // out, and the per-terminal sum counted shared memory many times over, so
+    // its "allow more or stop" prompts were false alarms.
+    if !TERMINAL_GOVERNOR_ENABLED {
+        return;
+    }
     let host = crate::watchdog::memory_pressure(sys);
     let containment = app.try_state::<crate::containment::ContainmentManager>();
     let observations: Vec<crate::governor::TerminalObservation> = stats
@@ -385,6 +391,8 @@ fn update_terminal_governor(app: &AppHandle, sys: &mut System, stats: &[SessionS
         let _ = app.emit("terminal:governor", event);
     }
 }
+
+const TERMINAL_GOVERNOR_ENABLED: bool = false;
 
 pub fn start_monitor(app: AppHandle) {
     if MONITOR_STARTED.swap(true, Ordering::SeqCst) {

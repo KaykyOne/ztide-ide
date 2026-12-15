@@ -491,6 +491,7 @@ export const Term = forwardRef<TermHandle, TermProps>(function Term(
         });
       },
     });
+    term.setRenderVisible?.(streamingRef.current);
     term.open(el);
 
     // xterm does not expose trustworthy heap-byte accounting: cell strings,
@@ -1013,6 +1014,7 @@ export const Term = forwardRef<TermHandle, TermProps>(function Term(
     };
 
     streamVisibilityRef.current = (visible) => {
+      term.setRenderVisible?.(visible);
       setResizeObservation(visible);
       updateRetention();
       if (visible) {

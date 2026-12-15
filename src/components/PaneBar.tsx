@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type React from "react";
 import { format } from "../shortcuts";
 import type { LifeState } from "../../shared/agentLife";
@@ -19,7 +19,7 @@ import {
 } from "./icons";
 import type { AgentCli } from "../projects";
 import { AGENT_CLIS } from "../projects";
-import { getSettings } from "../settings";
+import { getSettings, subscribeSettings, updateSettings } from "../settings";
 import type { TabDrag } from "../tabDrag";
 import {
   ANCHOR_ATTR,
@@ -142,6 +142,7 @@ function tabTitle(tab: SubTab): string {
     case "issues-list": return "Every issue from this project's connected trackers";
     case "task-history": return "Every one-shot task that has finished, and what it reported";
     case "workflows": return "Repository workflows, live steps, decisions, and durable run history";
+    case "usage": return "Quanto do limite do Claude e do Codex já foi usado";
     case "instructions": return "CLAUDE.md, AGENTS.md, skills and subagents — what every agent reads first";
     case "mcp": return `${tab.server.name} — the tools this MCP server exposes, and who can reach it`;
     case "claim": return `${claimOwnerName(tab.claim.owner)} claimed ${tab.claim.paths.join(", ")}${tab.claim.note ? `\n${tab.claim.note}` : ""}`;
@@ -170,6 +171,7 @@ function tabText(tab: SubTab, showAssignedName = false): string {
     case "issues-list": return "Issues";
     case "task-history": return "Completed tasks";
     case "workflows": return "Workflows";
+    case "usage": return "Uso";
     case "instructions": return "Agent instructions";
     case "mcp": return tab.server.name;
     case "claim": return tabDisplayLabel(tab);
@@ -194,6 +196,13 @@ function Rail({
       key={c.id}
       className={`run-chip ${c.className ?? ""} ${c.active ? "run-chip-active" : ""} ${inMenu ? "rail-menu-chip" : ""}`}
       onClick={() => { c.onSelect(); if (inMenu) setOpen(false); }}
+      onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
+      onAuxClick={(e) => {
+        if (e.button !== 1) return;
+        e.preventDefault();
+        e.stopPropagation();
+        c.onClose();
+      }}
       title={c.tooltip}
     >
       {c.dot}
@@ -336,6 +345,7 @@ function PaneBarImpl({
   onRefreshInstalled, onRefreshUpdates, onOpenAllTabs,
   activeTabElRef,
 }: PaneBarProps) {
+  const tabsScroll = useSyncExternalStore(subscribeSettings, () => getSettings().tabsScroll);
   // Harbor tabs: the docked active-tab shape is a single element that glides
   // between tabs, staying fused with the editor surface below, instead of the
   // .tab-active styling teleporting. We measure the active tab (via the ref the
@@ -477,7 +487,7 @@ function PaneBarImpl({
           tabsRowRef.current = el;
           stripRef.current = el;
         }}
-        className={`tabs tabs-harbor ${visibleActiveSection !== "tabs" ? "pane-section-dim" : ""}`}
+        className={`tabs tabs-harbor ${tabsScroll ? "" : "tabs-fit"} ${visibleActiveSection !== "tabs" ? "pane-section-dim" : ""}`}
       >
         {blob && (
           <span
@@ -562,7 +572,19 @@ function PaneBarImpl({
                   {...stripDrag.itemProps(tab.id)}
                   onMouseEnter={(e) => armHoverPreview(tab, e.currentTarget)}
                   onMouseLeave={cancelHoverPreview}
-                  onMouseDown={cancelHoverPreview}
+                  onMouseDown={(e) => {
+                    cancelHoverPreview();
+                    // O botão do meio entra no modo de autoscroll no Linux;
+                    // aqui ele só fecha a aba (no auxclick, ao soltar).
+                    if (e.button === 1) e.preventDefault();
+                  }}
+                  onAuxClick={(e) => {
+                    if (e.button !== 1) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    cancelHoverPreview();
+                    onCloseTab(tab.id);
+                  }}
                   onClick={(e) => {
                     cancelHoverPreview();
                     onSelectTab(tab.id, e.detail);
@@ -721,6 +743,23 @@ function PaneBarImpl({
             <Button icon title="Hard reset" onClick={onHardReset}>↺</Button>
           </>
         )}
+
+        {/* Abas: encolher para caber (padrão) ou rolar de lado. */}
+        <Button
+          icon
+          title={tabsScroll ? "Ajustar abas à largura (sem scroll lateral)" : "Rolar abas lateralmente"}
+          aria-pressed={tabsScroll}
+          onClick={() => updateSettings({ tabsScroll: !tabsScroll })}
+        >
+          {/* Barras que cabem entre dois limites (ajustar) ou que passam deles (rolar). */}
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+            {tabsScroll ? (
+              <path d="M1 8h14M4 5 1 8l3 3M12 5l3 3-3 3" />
+            ) : (
+              <path d="M1.5 3v10M14.5 3v10M4 6h3.5v4H4zM8.5 6H12v4H8.5z" />
+            )}
+          </svg>
+        </Button>
 
         {/* New terminal / agent launcher */}
         <div className="cli-menu-anchor">

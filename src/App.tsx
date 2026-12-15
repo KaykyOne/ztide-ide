@@ -46,6 +46,8 @@ import { observeTurnEvents } from "./turnRollback";
 import { observeAgentTurns } from "./agentTurns";
 import { startSystemOneSync } from "./systemOne";
 import { startRequestTasks } from "./requestTasks";
+import { startDevbrain } from "./devbrain";
+import { WindowControls } from "./components/WindowChrome";
 import { startWaitingOnYou } from "./waitingOnYou";
 import { startAwareness } from "./awareness/engine";
 import { installOutcomes } from "./outcomes";
@@ -145,7 +147,7 @@ import { AskDialog } from "./components/AskDialog";
 import { PlanGateHost } from "./components/PlanGateHost";
 import { notePlanQuestionAnswered } from "./plans/planStore";
 import { AboutDialog } from "./components/AboutDialog";
-import { Dictation } from "./components/Dictation";
+// import { Dictation } from "./components/Dictation";
 import { SessionDocHost } from "./sessionDoc/SessionDocView";
 import { registerSessionLauncher } from "./sessionDoc/launcher";
 import { Companion } from "./components/Companion";
@@ -583,6 +585,7 @@ export default function App() {
     },
     [projectIdentity, projectNameFor],
   );
+  useEffect(() => startDevbrain(notify), [notify]);
   useEffect(() => {
     let cancelled = false;
     void ipc.watchdogIncidents().then((incidents) => {
@@ -1407,7 +1410,9 @@ export default function App() {
               .catch((e) => console.warn("scope add failed", e));
           }
         }
-        update({ openIds: [...wsRef.current.openIds, id], activeId: id });
+        // Re-read after the awaits: a second open of the same id may have landed.
+        const openIds = wsRef.current.openIds;
+        update({ openIds: openIds.includes(id) ? openIds : [...openIds, id], activeId: id });
       } else {
         update({ activeId: id });
       }
@@ -1611,7 +1616,8 @@ export default function App() {
               .catch((e) => console.warn("scope add failed", e));
           }
         }
-        update({ openIds: [...state.openIds, id] });
+        const openIds = wsRef.current.openIds;
+        if (!openIds.includes(id)) update({ openIds: [...openIds, id] });
       }
       if (isHibernating(id)) wakeProject(id);
     },
@@ -3258,6 +3264,7 @@ export default function App() {
   if (workspaceLoadError) {
     return (
       <main className="workspace-load-failure">
+        <WindowControls />
         <h1>Your workspace was not replaced with an empty one</h1>
         <p>
           ztide could not safely read either the workspace or its last-known-good
@@ -3730,7 +3737,7 @@ export default function App() {
           }}
         />
       )}
-      <Dictation notify={notify} />
+      {/* <Dictation notify={notify} /> */}
       {/* The brain's connection: probes at start, re-checks after a sign-in,
           and opens "Connect your brain" for the chip and every call to action. */}
       <BrainConnectHost />

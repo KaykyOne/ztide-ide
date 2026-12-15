@@ -69,6 +69,7 @@ import { registerConnectorIcon } from "../acp/connectorIcons";
 import { AcpAgentToggle } from "./AcpAgentToggle";
 import { joinArgv, splitArgv } from "../acp/providers";
 import { VaultSettings } from "./VaultSettings";
+import { GitAccountsSettings } from "./GitAccountsSettings";
 import { clearAllPreviewProfiles, previewBrowserState, subscribePreviewHost, usesDownloadedChromium } from "../previewHost";
 import { availableMonoFonts, fontLabel, fontStack } from "../fonts";
 import {
@@ -146,6 +147,7 @@ export type SettingsTab =
   | "clipboard"
   | "dictation"
   | "integrations"
+  | "git"
   | "browser"
   | "vault"
   | "privacy"
@@ -182,6 +184,7 @@ const TABS: { id: SettingsTab; label: string; group: string }[] = [
   { id: "spotsearch", label: "SpotSearch", group: "Input & tools" },
   { id: "clipboard", label: "Clipboard", group: "Input & tools" },
   { id: "integrations", label: "Integrations", group: "Access" },
+  { id: "git", label: "Contas Git", group: "Access" },
   { id: "browser", label: "Browser & Vault", group: "Access" },
   { id: "privacy", label: "Privacy", group: "Access" },
 ];
@@ -2395,6 +2398,23 @@ export function SettingsDialog({ onClose, initialTab = "appearance", projects = 
                   )}
                 </Item>
                 <Item
+                  name="Auto Save"
+                  desc="Salva sozinho os arquivos abertos. Também liga/desliga pelo menu da barra de título."
+                >
+                  <Select
+                    width="lg"
+                    aria-label="Auto Save"
+                    value={s.autoSave}
+                    onChange={(e) =>
+                      patch({ autoSave: e.target.value as "off" | "afterDelay" | "onFocusChange" })
+                    }
+                  >
+                    <option value="afterDelay">Depois de parar de digitar</option>
+                    <option value="onFocusChange">Ao trocar de aba ou de janela</option>
+                    <option value="off">Desligado</option>
+                  </Select>
+                </Item>
+                <Item
                   name="File associations"
                   desc="Which language each file type is highlighted as."
                 >
@@ -2408,6 +2428,22 @@ export function SettingsDialog({ onClose, initialTab = "appearance", projects = 
 
             {tab === "terminal" && (
               <>
+                <Item
+                  name="Onde abrir novos terminais"
+                  desc="Painel embaixo (Ctrl+J), como no VS Code, ou como aba. Agentes sempre abrem em aba."
+                >
+                  <Select
+                    width="lg"
+                    aria-label="Onde abrir novos terminais"
+                    value={s.terminalLocation}
+                    onChange={(e) =>
+                      patch({ terminalLocation: e.target.value as "panel" | "editor" })
+                    }
+                  >
+                    <option value="panel">Painel de terminal (embaixo)</option>
+                    <option value="editor">Aba na área de edição</option>
+                  </Select>
+                </Item>
                 <Item
                   name="Automatic session names"
                   tag="New terminals only"
@@ -2566,6 +2602,8 @@ export function SettingsDialog({ onClose, initialTab = "appearance", projects = 
                 </Item>
               </>
             )}
+
+            {tab === "git" && <GitAccountsSettings />}
 
             {tab === "browser" && (
               <>

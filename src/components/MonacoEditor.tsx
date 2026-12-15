@@ -7,6 +7,14 @@ import { monaco } from "../monaco-setup";
 import { getSettings, THEME_CHANGE_EVENT } from "../settings";
 import { setCaret, truncateSelection } from "../editorState";
 import { claudeEditorHooks } from "../claudeEditorHooks";
+import * as ipc from "../ipc";
+import {
+  acceptsPastedImage,
+  blobToBase64,
+  imageFromClipboardApi,
+  imageFromPasteEvent,
+  pastedImageTarget,
+} from "../pasteImage";
 import {
   editorViewState,
   rememberEditorViewState,
@@ -94,6 +102,44 @@ export function MonacoEditor({
       !readOnlyRef.current&&saveRef.current(),
     );
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyA,selectAll);
+    // Colar imagem num Markdown: grava em assets/ ao lado do arquivo e insere
+    // o link relativo no cursor. Ouve na captura, antes do paste do Monaco.
+    const insertImage = async (m: monaco.editor.ITextModel, blob: Blob) => {
+      const at = editor.getSelection();
+      const { absPath, relPath } = pastedImageTarget(m.uri.path, blob.type);
+      try {
+        await ipc.fsWriteBytes(absPath, await blobToBase64(blob));
+      } catch (err) {
+        console.warn("paste image failed", err);
+        return;
+      }
+      if (m.isDisposed() || !at) return;
+      const text = `![](${relPath.split("/").map(encodeURIComponent).join("/")})`;
+      m.pushEditOperations([], [{ range: at, text }], () => null);
+      if (editor.getModel() === m) {
+        const end = m.getPositionAt(m.getOffsetAt(at.getStartPosition()) + text.length);
+        editor.setPosition(end);
+      }
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      const m = editor.getModel();
+      if (!m || readOnlyRef.current || !acceptsPastedImage(m.uri.path)) return;
+      const blob = imageFromPasteEvent(e);
+      if (blob) {
+        e.preventDefault();
+        e.stopPropagation();
+        void insertImage(m, blob);
+        return;
+      }
+      // WebKitGTK pode entregar o paste de um print sem nenhum item: sem texto
+      // para colar, tenta a imagem pela API do clipboard.
+      const plain = e.clipboardData?.getData("text/plain") ?? "";
+      if (plain === "" && (e.clipboardData?.items.length ?? 0) === 0) {
+        e.preventDefault();
+        void imageFromClipboardApi().then((b) => b && insertImage(m, b));
+      }
+    };
+    el.addEventListener("paste", onPaste, true);
     // "Add to Claude": an @-mention of this file and the selected lines in the
     // prompt of the Claude Code session working on it (claudeIde.ts). The
     // chord is Claude's own VS Code binding, so the muscle memory carries.
@@ -149,6 +195,7 @@ export function MonacoEditor({
         rememberEditorViewState(current.uri.toString(), viewState);
       }
       window.removeEventListener(THEME_CHANGE_EVENT, onSettingsChange);
+      el.removeEventListener("paste", onPaste, true);
       releaseSelectAll();
       addToClaude.dispose();
       cursorSub.dispose();

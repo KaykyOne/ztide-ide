@@ -41,6 +41,8 @@ pub struct RepoInfo {
     pub components: Vec<String>,
     pub branch: Option<String>,
     pub detached: bool,
+    /// Found inside a component that is a plain folder holding several repos.
+    pub nested: bool,
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -244,6 +246,23 @@ pub(crate) fn head_branch(repo: &Path) -> (Option<String>, bool) {
 
 // ---------- discovery ----------
 
+/// The repos directly inside `dir`, for a project opened on the folder that
+/// holds them all. One level only: deeper would mean walking the disk.
+pub(crate) fn child_repos(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut repos: Vec<PathBuf> = entries
+        .flatten()
+        // `file_type` does not follow links: a link may lead out of the project.
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| p.join(".git").exists())
+        .collect();
+    repos.sort();
+    repos
+}
+
 /// The distinct repos backing a project's components. Several components often
 /// live in one repo (a monorepo), so they're grouped rather than listed twice.
 #[tauri::command]
@@ -256,25 +275,29 @@ pub async fn git_repos(
         let Ok(dir) = check_scope(&state, Path::new(&path)) else {
             continue;
         };
-        let Some(top) = toplevel_of(&dir) else {
-            continue;
+        let (tops, nested) = match toplevel_of(&dir) {
+            Some(top) => (vec![top], false),
+            None => (child_repos(&dir), true),
         };
-        let top_str = top.to_string_lossy().to_string();
-        if let Some(existing) = repos.iter_mut().find(|r| r.path == top_str) {
-            existing.components.push(label);
-            continue;
+        for top in tops {
+            let top_str = top.to_string_lossy().to_string();
+            if let Some(existing) = repos.iter_mut().find(|r| r.path == top_str) {
+                existing.components.push(label.clone());
+                continue;
+            }
+            let (branch, detached) = head_branch(&top);
+            repos.push(RepoInfo {
+                name: top
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| top_str.clone()),
+                path: top_str,
+                components: vec![label.clone()],
+                branch,
+                detached,
+                nested,
+            });
         }
-        let (branch, detached) = head_branch(&top);
-        repos.push(RepoInfo {
-            name: top
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| top_str.clone()),
-            path: top_str,
-            components: vec![label],
-            branch,
-            detached,
-        });
     }
     Ok(repos)
 }
@@ -1604,27 +1627,60 @@ fn clone_dir_name(url: &str) -> Option<String> {
 /// git's own message rather than hanging on a prompt with no TTY. Args go after
 /// `--` so a URL starting with `-` can't be read as a flag.
 #[tauri::command]
-pub async fn git_clone(parent: String, url: String) -> Result<CloneResult, String> {
-    let url = url.trim().to_string();
+pub async fn git_clone(
+    parent: String,
+    url: String,
+    account_id: Option<String>,
+    folder: Option<String>,
+) -> Result<CloneResult, String> {
+    let mut url = url.trim().to_string();
     if url.is_empty() {
-        return Err("enter a git URL".into());
+        return Err("informe a URL do repositório".into());
     }
-    let parent = PathBuf::from(&parent)
+    let account = match account_id.as_deref().filter(|id| !id.is_empty()) {
+        Some(id) => Some(crate::git_accounts::find(id)?),
+        None => None,
+    };
+    if let Some(account) = &account {
+        url = crate::git_accounts::ssh_url(&url, account)?;
+    }
+    let mut parent = crate::git_accounts::expand_tilde(parent.trim(), &crate::git_accounts::home()?)
         .canonicalize()
-        .map_err(|_| "the folder to clone into doesn't exist".to_string())?;
+        .map_err(|_| "a pasta de destino não existe".to_string())?;
     if !parent.is_dir() {
-        return Err("the clone location is not a folder".into());
+        return Err("o destino do clone não é uma pasta".into());
     }
-    let name = clone_dir_name(&url).ok_or("couldn't read a repository name from that URL")?;
+    // Uma pasta nova (ou caminho relativo, `clientes/acme`) dentro do destino.
+    if let Some(folder) = folder.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+        let rel = Path::new(folder);
+        if rel.is_absolute()
+            || rel
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err("nome de pasta inválido".into());
+        }
+        parent = parent.join(rel);
+        std::fs::create_dir_all(&parent)
+            .map_err(|e| format!("não consegui criar {}: {e}", parent.display()))?;
+    }
+    let name = clone_dir_name(&url).ok_or("não consegui tirar o nome do repositório da URL")?;
     let dest = parent.join(&name);
     if dest.exists() {
-        return Err(format!("a folder named \"{name}\" already exists here"));
+        return Err(format!("já existe uma pasta \"{name}\" em {}", parent.display()));
     }
     let dest_str = dest.to_string_lossy().to_string();
     // `git()` wants a repo dir; clone has none yet, so run it from `parent`.
     let mut cmd = git(&parent);
+    if let Some(account) = &account {
+        cmd.env("GIT_SSH_COMMAND", crate::git_accounts::ssh_command(account)?);
+    }
     cmd.args(["clone", "--progress", "--", &url, &dest_str]);
     run_net(&mut cmd)?;
+    if let Some(account) = account {
+        let repo = dest.clone();
+        blocking::io(move || crate::git_accounts::apply_to_repo(&repo, &account))?;
+    }
     Ok(CloneResult {
         path: dest_str,
         name,
@@ -3780,6 +3836,7 @@ pub async fn git_worktree_add(
     path: String,
     branch: String,
     create: bool,
+    base: Option<String>,
 ) -> Result<CheckoutOutcome, String> {
     let top = repo_path(&state, &repo)?;
     let branch = branch.trim().to_string();
@@ -3796,6 +3853,14 @@ pub async fn git_worktree_add(
     if create {
         cmd.arg("-b").arg(&branch);
         cmd.arg(&path);
+        // Where a new branch starts; HEAD of this checkout otherwise.
+        if let Some(base) = base.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+            if base.starts_with('-') {
+                return Err("invalid base branch".into());
+            }
+            // `origin/x` as a start point must not become the new branch's upstream.
+            cmd.arg("--no-track").arg(base);
+        }
     } else {
         cmd.arg(&path);
         cmd.arg(&branch);
@@ -5934,6 +5999,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn child_repos_are_the_checkouts_directly_inside() {
+        let dir = std::env::temp_dir().join(format!("ztide-children-{}", std::process::id()));
+        for path in ["web/.git", "api/.git", "docs", "deep/inner/.git"] {
+            std::fs::create_dir_all(dir.join(path)).unwrap();
+        }
+        // A linked worktree's `.git` is a file.
+        std::fs::create_dir_all(dir.join("copy")).unwrap();
+        std::fs::write(dir.join("copy/.git"), "gitdir: elsewhere").unwrap();
+        let found = child_repos(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, ["api", "copy", "web"].map(|n| dir.join(n)));
+    }
 
     #[test]
     fn full_shas_only() {

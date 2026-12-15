@@ -22,6 +22,7 @@ export type SideTab =
   | "notes"
   | "research"
   | "agents"
+  | "devbrain"
   | "tools"
   /** Retired: read from older snapshots and links, never shown. */
   | "outcomes"
@@ -30,6 +31,10 @@ export type SideTab =
 export interface TermSubTab extends TabNames {
   id: string;
   type: "terminal";
+  /** No painel de terminal de baixo (Ctrl+J) em vez de aba na área de edição. */
+  dock?: "panel";
+  /** Grupo do painel: terminais do mesmo grupo aparecem lado a lado. */
+  panelGroup?: string;
   /** Pinned: stays at the front of the strip whatever the agent is doing. */
   pinned?: boolean;
   /** Settled: finished work, put away in the collapsed Settled group. A new
@@ -245,6 +250,12 @@ export interface TaskHistorySubTab {
   focus?: { runId: string; nonce: number };
 }
 
+/** How much of each agent's plan is used (UsageView). One per project. */
+export interface UsageSubTab {
+  id: string;
+  type: "usage";
+}
+
 /** Repository-defined automations and their durable execution history. */
 export interface WorkflowsSubTab {
   id: string;
@@ -346,6 +357,7 @@ export type SubTab =
   | IssuesListSubTab
   | TaskHistorySubTab
   | WorkflowsSubTab
+  | UsageSubTab
   | InstructionsSubTab
   | McpSubTab
   | ClaimSubTab;
@@ -686,6 +698,8 @@ export function describeTab(tab: SubTab | undefined) {
       return { kind: "task-history", label: "Completed tasks" };
     case "workflows":
       return { kind: "workflows", label: "Workflows" };
+    case "usage":
+      return { kind: "usage", label: "Uso" };
     case "instructions":
       return { kind: "instructions", label: "Agent instructions" };
     case "mcp":
@@ -758,6 +772,8 @@ export function tabDisplayLabel(t: SubTab): string {
       return "Completed tasks";
     case "workflows":
       return "Workflows";
+    case "usage":
+      return "Uso";
     case "instructions":
       return "Agent instructions";
     case "mcp":

@@ -225,3 +225,58 @@ describe("FileTree loading rows", () => {
     expect(await screen.findByText("README.md")).toBeInTheDocument();
   });
 });
+
+describe("FileTree multi-selection", () => {
+  const selected = () =>
+    Array.from(document.querySelectorAll(".tree-row-selected")).map((r) => r.textContent);
+
+  it("Shift+click selects the visible range without opening", async () => {
+    const onOpen = await renderTree();
+    fireEvent.click(rowOf("src"));
+    await screen.findByText("app.ts");
+    onOpen.mockClear();
+    fireEvent.click(rowOf("app.ts"));
+    expect(onOpen).toHaveBeenCalledWith("/proj/src/app.ts");
+    onOpen.mockClear();
+    fireEvent.click(rowOf("README.md"), { shiftKey: true });
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(selected()).toEqual(["app.ts", "util.ts", "README.md"]);
+  });
+
+  it("Ctrl+click toggles single rows", async () => {
+    const onOpen = await renderTree();
+    fireEvent.click(rowOf("README.md"), { ctrlKey: true });
+    fireEvent.click(rowOf("src"), { ctrlKey: true });
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(selected()).toEqual(["src", "README.md"]);
+    fireEvent.click(rowOf("src"), { ctrlKey: true });
+    // Uma só: volta ao visual normal (nenhum destaque de seleção).
+    expect(selected()).toEqual([]);
+  });
+});
+
+it("refreshes Git only when visible and the changed root overlaps", async () => {
+  const status = vi.mocked(ipc.gitStatus);
+  status.mockClear();
+  let onChange: ((event: ipc.GitChange) => void) | undefined;
+  vi.mocked(ipc.onGitChange).mockImplementation(async (callback) => {
+    onChange = callback;
+    return () => {};
+  });
+  const props = { roots: [ROOT], changedPaths: new Set<string>(), onOpenFile: vi.fn() };
+  const { rerender } = render(<FileTree {...props} visible={false} />);
+  await act(async () => {});
+  expect(status).not.toHaveBeenCalled();
+
+  rerender(<FileTree {...props} visible />);
+  await act(async () => {});
+  expect(status).toHaveBeenCalledTimes(1);
+  await act(async () => onChange?.({ root: "/other" }));
+  expect(status).toHaveBeenCalledTimes(1);
+  await act(async () => onChange?.({ root: ROOT + "/nested" }));
+  expect(status).toHaveBeenCalledTimes(2);
+
+  rerender(<FileTree {...props} visible={false} />);
+  await act(async () => onChange?.({ root: ROOT }));
+  expect(status).toHaveBeenCalledTimes(2);
+});

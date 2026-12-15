@@ -239,6 +239,16 @@ export interface Settings {
    * native PTY manager owns generation so detached and Remote launches follow
    * it too; the frontend publishes this preference on launch and on change. */
   sessionNameTheme: SessionNameTheme;
+  /** Onde um shell novo abre: no painel de baixo (Ctrl+J, como no VS Code) ou
+   *  como aba na área de edição. Agentes e comandos sempre abrem em aba. */
+  terminalLocation: "panel" | "editor";
+  /** Faixa de abas: false encolhe as abas para caber (sem scroll lateral),
+   *  true mantém a largura delas e rola de lado. */
+  tabsScroll: boolean;
+  /** Auto save dos arquivos abertos no editor. */
+  autoSave: "off" | "afterDelay" | "onFocusChange";
+  /** Espera depois da última tecla, no modo afterDelay. */
+  autoSaveDelayMs: number;
   /** Workbench shortcut preset. Imported editor-specific customizations can be
    * layered above this later without changing the semantic command catalog. */
   keymapProfile: ShortcutProfile;
@@ -706,6 +716,10 @@ export interface Settings {
 export const DEFAULTS: Settings = {
   scrollback: 5_000,
   sessionNameTheme: "canopy",
+  terminalLocation: "panel",
+  tabsScroll: false,
+  autoSave: "afterDelay",
+  autoSaveDelayMs: 1000,
   keymapProfile: "canopy",
   defaultProjectLens: "engineer",
   fontSize: 13,
@@ -925,6 +939,13 @@ export function getSettings(): Settings {
     value = { ...DEFAULTS, ...stored };
     value.scrollback = boundedScrollback(stored.scrollback);
     if (value.terminalEngine !== "xterm") value.terminalEngine = "ghostty";
+    if (value.terminalLocation !== "panel" && value.terminalLocation !== "editor")
+      value.terminalLocation = DEFAULTS.terminalLocation;
+    if (typeof value.tabsScroll !== "boolean") value.tabsScroll = DEFAULTS.tabsScroll;
+    if (!["off", "afterDelay", "onFocusChange"].includes(value.autoSave))
+      value.autoSave = DEFAULTS.autoSave;
+    if (!Number.isFinite(value.autoSaveDelayMs) || value.autoSaveDelayMs < 200)
+      value.autoSaveDelayMs = DEFAULTS.autoSaveDelayMs;
     if (!isSessionNameTheme(value.sessionNameTheme))
       value.sessionNameTheme = DEFAULTS.sessionNameTheme;
     if (stored.sidebarLayoutRevision !== SIDEBAR_LAYOUT_REVISION) {

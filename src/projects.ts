@@ -469,7 +469,7 @@ export async function loadWorkspace(): Promise<WorkspaceState> {
   }
   return {
     projects: parsed.projects,
-    openIds: Array.isArray(parsed.openIds) ? parsed.openIds : [],
+    openIds: Array.isArray(parsed.openIds) ? [...new Set<string>(parsed.openIds)] : [],
     activeId: parsed.activeId ?? null,
   };
 }
@@ -2431,5 +2431,7 @@ export const SHARED_ACCOUNT_PROVIDERS = {git: "github", claude: "anthropic", cod
  *  dragged there or something was opened after it. */
 export function orderWithPins(openIds: readonly string[], projects: readonly Pick<Project, "id" | "pinned">[]): string[] {
   const pinned = new Set(projects.filter((p) => p.pinned).map((p) => p.id));
-  return [...openIds.filter((id) => pinned.has(id)), ...openIds.filter((id) => !pinned.has(id))];
+  // Deduped too: a project open twice renders two tabs and two live views.
+  const unique = [...new Set(openIds)];
+  return [...unique.filter((id) => pinned.has(id)), ...unique.filter((id) => !pinned.has(id))];
 }

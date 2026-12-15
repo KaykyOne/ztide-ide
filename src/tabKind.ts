@@ -112,6 +112,8 @@ export function tabKind(tab: SubTab): TabKind {
       return { label: "tasks", tone: "agent", detail: "" };
     case "workflows":
       return { label: "workflows", tone: "agent", detail: "" };
+    case "usage":
+      return { label: "uso", tone: "agent", detail: "" };
     case "mcp":
       return { label: "mcp server", tone: "external", detail: "" };
     case "preview":

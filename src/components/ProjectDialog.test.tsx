@@ -161,3 +161,39 @@ describe("ProjectDialog icon", () => {
     expect(onSave.mock.calls[1][0].components[0].commands[0].command).toBe("npm run dev -- --host");
   });
 });
+
+describe("ProjectDialog whole folder", () => {
+  it("replaces sibling repositories with the folder that holds them, keeping their commands", () => {
+    const onSave = vi.fn();
+    const project = {
+      ...existing(false),
+      components: [
+        { id: "a", label: "web", path: "/work/total/web", commands: [{ id: "r", name: "Dev", command: "npm run dev" }] },
+        { id: "b", label: "api", path: "/work/total/api" },
+      ],
+    };
+    render(<ProjectDialog existing={project} onSave={onSave} onCancel={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Use the whole folder: total" }));
+    fireEvent.click(screen.getByRole("button", { name: /^save/i }));
+    expect(onSave.mock.calls[0][0].components).toEqual([
+      {
+        id: expect.any(String),
+        label: "total",
+        path: "/work/total",
+        commands: [{ id: "r", name: "web: Dev", command: "cd 'web' && npm run dev" }],
+      },
+    ]);
+  });
+
+  it("offers nothing when the directories live in different places", () => {
+    const project = {
+      ...existing(false),
+      components: [
+        { id: "a", label: "web", path: "/one/web" },
+        { id: "b", label: "api", path: "/two/api" },
+      ],
+    };
+    render(<ProjectDialog existing={project} onSave={vi.fn()} onCancel={() => {}} />);
+    expect(screen.queryByRole("button", { name: /whole folder/ })).toBeNull();
+  });
+});

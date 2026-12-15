@@ -1404,6 +1404,9 @@ export interface MirrorCandidate{path:string;size:number;category:MirrorCandidat
 
 export const fsWriteFile = (path: string, content: string) =>
   invoke<void>("fs_write_file", { path, content });
+/** Grava bytes num arquivo do projeto (imagem colada), criando as pastas. */
+export const fsWriteBytes = (path: string, dataBase64: string) =>
+  invoke<void>("fs_write_bytes", { path, dataBase64 });
 /** Mirror Settings → Privacy → "Open files outside the project" into native code. */
 export const fsSetLinkGrants = (enabled: boolean) => invoke<void>("fs_set_link_grants", { enabled });
 /** Allow the editor to open this one file, named by a terminal link click.
@@ -2449,6 +2452,7 @@ export const onFsChange = (cb: (e: FsChange) => void): Promise<UnlistenFn> =>
 
 export interface GitChange {
   root: string;
+  revision?: number;
 }
 /** "Whatever git would say about this root just changed" — a commit, a stage,
  *  a branch switch, a fetch, or a plain edit to a tracked file.
@@ -3499,6 +3503,8 @@ export const onAgentEvents = async (
 // ---------- git ----------
 
 export interface RepoInfo {
+  /** Found inside a project folder that is not a repository itself. */
+  nested?: boolean;
   path: string;
   name: string;
   components: string[];
@@ -3688,8 +3694,34 @@ export interface CloneResult {
   path: string;
   name: string;
 }
-export const gitClone = (parent: string, url: string) =>
-  invoke<CloneResult>("git_clone", { parent, url });
+/** `accountId` clona via SSH com a chave dessa conta e grava a conta no repo;
+ *  `folder` é uma pasta nova (pode ser `a/b`) criada dentro de `parent`. */
+export const gitClone = (parent: string, url: string, accountId?: string | null, folder?: string | null) =>
+  invoke<CloneResult>("git_clone", { parent, url, accountId: accountId || null, folder: folder || null });
+
+/** Uma conta Git desta máquina: apelido + chave SSH + autor dos commits. */
+export interface GitAccount {
+  id: string;
+  label: string;
+  username: string;
+  host: string;
+  sshKey: string;
+  gitName: string;
+  gitEmail: string;
+  cloneDir: string;
+}
+export interface SshKey { path: string; name: string; kind: string; comment: string }
+export interface SshConfigHost { alias: string; hostName: string; identityFile: string }
+export const gitAccountsList = () => invoke<GitAccount[]>("git_accounts_list");
+export const gitAccountsSave = (accounts: GitAccount[]) => invoke<void>("git_accounts_save", { accounts });
+export const gitSshKeys = () => invoke<SshKey[]>("git_ssh_keys");
+export const gitSshPublicKey = (path: string) => invoke<string>("git_ssh_public_key", { path });
+export const gitSshKeygen = (name: string, comment: string) => invoke<SshKey>("git_ssh_keygen", { name, comment });
+export const gitSshConfigHosts = () => invoke<SshConfigHost[]>("git_ssh_config_hosts");
+/** Passa um repositório existente para a conta. Devolve a raiz do repo. */
+export const gitAccountApply = (path: string, accountId: string) => invoke<string>("git_account_apply", { path, accountId });
+/** Testa a chave no servidor; devolve o usuário que ele reconheceu. */
+export const gitAccountTest = (sshKey: string, host: string) => invoke<string>("git_account_test", { sshKey, host });
 export const gitDiff = (repo: string, path: string, staged: boolean) =>
   invoke<string>("git_diff", { repo, path, staged });
 export interface CommitDetail {
@@ -4072,8 +4104,10 @@ export const gitWorktreeAdd = (
   path: string,
   branch: string,
   create: boolean,
+  /** Where a new branch starts; HEAD of `repo` when omitted. */
+  base?: string,
 ) =>
-  invoke<CheckoutOutcome>("git_worktree_add", { repo, path, branch, create });
+  invoke<CheckoutOutcome>("git_worktree_add", { repo, path, branch, create, base });
 export const gitWorktreeAddPr = (
   repo: string,
   path: string,

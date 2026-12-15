@@ -74,6 +74,7 @@ Para recuperar algo, o código original está no commit `b3471d57`.
 | Para mudar | Comece por |
 |---|---|
 | Nome, ícone, janela | `src-tauri/tauri.conf.json`, `src-tauri/icons/` |
+| Barra de título, botões da janela e menu (no Linux são do ztide) | `src/components/WindowChrome.tsx`, `src-tauri/src/menu_keys.rs`, `src-tauri/tauri.linux.conf.json` |
 | Cores e temas | `src/skins/`, `src/index.css` |
 | Tela de um projeto: abas, painéis, terminais | `src/components/ProjectView/index.tsx` |
 | O que vale para o app todo | `src/App.tsx` |
@@ -83,6 +84,7 @@ Para recuperar algo, o código original está no commit `b3471d57`.
 | Protocolo do chat com os agentes (ACP) | `src/acp/` |
 | Terminais | `src-tauri/src/pty.rs`, `src-tauri/src/pty_hosted.rs` |
 | Uso, tokens e memória dos agentes | `src-tauri/src/agents.rs`, `src-tauri/src/governor.rs` |
+| DevBrain: conexão, tarefas, skills e notas | `src-tauri/src/devbrain.rs`, `src/devbrain.ts`, `src/components/DevBrainPanel.tsx`, `src/components/NewDevbrainTask.tsx` |
 | Git e pull requests | `src-tauri/src/git.rs`, `src/components/PrView.tsx` |
 | Ferramentas que os agentes recebem da IDE | `src-tauri/src/context.rs`, `src-tauri/src/bin/canopy_hook.rs` |
 
@@ -114,6 +116,10 @@ Vale saber antes de abrir:
 
 - **Altera a configuração dos agentes.** Adiciona hooks, barra de status e o servidor
   MCP `canopy` em `~/.claude/settings.json`, `~/.claude.json` e `~/.codex/`.
+- **Grava o DevBrain nos agentes, se você conectar.** O servidor MCP `devbrain` entra em
+  `~/.claude.json` e `~/.codex/config.toml` com a chave de acesso, porque é de lá que os
+  agentes leem. O ztide guarda a própria cópia no cofre do sistema e o endereço em
+  `~/.canopy/devbrain.json`. Desconectar apaga tudo isso.
 - **Baixa um modelo de IA local** de uns 485 MB para `~/.canopy/system-one`. Vem
   ligado por padrão (`systemOne`).
 - **Atualiza os CLIs dos agentes sozinho** (`autoUpdateClis`, ligado por padrão).

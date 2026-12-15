@@ -104,6 +104,7 @@ export type DocumentSnapshot =
   | { kind: "issues-list" }
   | { kind: "task-history" }
   | { kind: "workflows" }
+  | { kind: "usage" }
   | { kind: "instructions"; focus?: string }
   | { kind: "mcp"; server: ipc.McpServer }
   | { kind: "claim"; claim: ipc.AgentClaim };
@@ -275,6 +276,9 @@ function snapshotOne(
       case "workflows":
         out.push({ kind: "workflows" });
         break;
+      case "usage":
+        out.push({ kind: "usage" });
+        break;
       case "instructions":
         out.push({ kind: "instructions", focus: t.focus });
         break;
@@ -402,6 +406,8 @@ export function stepLabel(t: SnapshotTab): string {
       return "Reopening completed tasks";
     case "workflows":
       return "Reopening workflows";
+    case "usage":
+      return "Reabrindo o uso";
     case "instructions":
       return "Reopening agent instructions";
     case "mcp":

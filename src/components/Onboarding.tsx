@@ -10,6 +10,7 @@
 // An install or sign-in opens a terminal in the app behind this. The flow
 // steps aside to a "Continue setup" button instead of closing, so the person
 // can finish there and come back to the same step.
+import { WindowControls } from "./WindowChrome";
 import { useEffect, useRef, useState } from "react";
 import { agentHooksInstalled } from "../ipc";
 import { useBrainConnection } from "../brainConnect";
@@ -165,6 +166,7 @@ export function Onboarding({ onClose, onCreateProject }: OnboardingProps) {
       }}
     >
       <header className="ob-top" data-tauri-drag-region>
+        <WindowControls />
         <ol className="ob-progress" aria-label="Setup progress">
           {STEPS.map((title, i) => (
             <li key={title}>

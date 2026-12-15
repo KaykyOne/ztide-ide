@@ -1,0 +1,255 @@
+PLANO DE MELHORIAS — abas, árvore de arquivos e editor
+======================================================
+
+STATUS (2026-12-14): itens 1–6 implementados.
+  Ficou de fora / limites:
+  - Abas: no modo "ajustar" elas encolhem até 56px; se nem assim couberem,
+    a faixa ainda rola (sem barra visível) em vez de mandar as que sobram
+    para o menu ⌄.
+  - Troca de arquivo: o editor Monaco ainda é recriado ao ativar cada aba
+    (escolha de memória do projeto: aba inativa solta o editor). Se ainda
+    parecer lento, o próximo passo é manter uma instância só e trocar o model.
+  - Auto Save no menu nativo (macOS) não foi feito; no Linux o menu é o ☰.
+  - Colar imagem: só em Markdown no editor (source). Colar na árvore e em
+    Notas fica para depois.
+
+
+Ordem sugerida (do mais simples/impacto rápido ao mais trabalhoso):
+  1. Botão do meio fecha aba
+  2. Troca de arquivo mais rápida
+  3. Multi-seleção na árvore (Shift / Ctrl)
+  4. Largura máxima das abas + toggle de scroll lateral
+  5. Colar imagem em arquivos que suportam
+  6. Ver em tempo real o que a IA altera + Auto Save no menu
+     (pode subir na fila: a parte "tempo real" é pequena e incomoda todo dia)
+
+
+1) BOTÃO DO MEIO DO MOUSE FECHA A ABA
+--------------------------------------
+Onde: src/components/PaneBar.tsx (o <div className="tab ..."> dentro de group.shown.map, ~linha 553)
+      e o chip do menu de rails (~linha 198), se fizer sentido lá também.
+
+Como:
+  - onMouseDown: se e.button === 1 → e.preventDefault() (impede o autoscroll do
+    botão do meio no Linux/WebKit, que senão "gruda" na rolagem).
+  - onAuxClick: se e.button === 1 → e.stopPropagation(); onCloseTab(tab.id).
+    (usar auxclick e não mousedown pra fechar, igual navegador: fecha ao soltar,
+    e só se soltou em cima da mesma aba.)
+  - Cancelar o hover preview (cancelHoverPreview) antes de fechar.
+  - Cuidar pra não conflitar com o drag da faixa (stripDrag.itemProps): o drag
+    só deve começar com button === 0.
+  - Aba com arquivo sujo (dirty): segue o mesmo fluxo do X (onCloseTab já deve
+    perguntar se salva) — conferir.
+
+Teste: PaneBar.test.tsx → fireEvent.auxClick com button 1 chama onCloseTab;
+       clique esquerdo não fecha.
+
+
+2) TROCA DE ARQUIVO MAIS RÁPIDA
+-------------------------------
+Diagnóstico (src/components/ProjectView/index.tsx, openFileNow ~linha 7997):
+  - Quando o arquivo JÁ ESTÁ ABERTO em uma aba, clicar nele na árvore ainda faz
+    fs_stat + fs_read_file (2 idas ao Rust, sequenciais) ANTES de ativar a aba.
+    Ou seja: trocar entre arquivos já abertos espera disco/IPC à toa.
+  - Arquivo novo: stat → read → decode → editorDisk.remember → modelFor, tudo
+    em série antes da aba aparecer.
+  - setOpeningPath gera re-render da árvore toda a cada clique.
+
+O que fazer:
+  a) Caminho rápido para aba existente: se `existing` e não for diff/force →
+     activateOpenedTab(existing.id) IMEDIATAMENTE e só depois (em segundo plano)
+     revalidar o conteúdo contra o disco (o watcher onFsChange já cobre mudança
+     externa; talvez nem precise reler).
+  b) Arquivo novo: juntar stat + read num comando só no Rust
+     (ex.: fs_open_file(path, limit) → { size, bytes | blocked }) em
+     src-tauri/src/fsx.rs (perto de fs_read_file ~872 / fs_stat ~1675) e ipc.ts.
+     Corta uma ida e volta de IPC por abertura.
+  c) Aba otimista: criar a aba já com estado "carregando" e ativar na hora,
+     preenchendo bytes/model quando chegar. A sensação de troca fica instantânea.
+  d) Só mostrar o spinner (openingPath) se demorar > ~150ms, pra não piscar
+     e evitar re-render da árvore em toda troca rápida.
+  e) Conferir se o MonacoEditor é reaproveitado entre abas (hoje ele faz
+     setModel, bom) e se cada FileView não está remontando o editor inteiro ao
+     trocar de aba — se estiver, manter uma instância e trocar só o model.
+  f) Medir antes/depois com performance.mark em openFile (clique → aba ativa).
+
+Teste: abrir A, abrir B, clicar A de novo → não chama ipc.fsStat/fsReadFile
+       (mock) e a aba ativa muda de forma síncrona.
+
+
+3) MULTI-SELEÇÃO NA ÁRVORE (estilo explorer, sem mudar o visual)
+----------------------------------------------------------------
+Onde: shared/FileTree.tsx (usado no desktop e no portal remoto).
+Hoje existem só `selectedPath` (arquivo aberto) e `cursor` (teclado).
+
+Estado novo:
+  - selection: Set<string>  (caminhos selecionados)
+  - anchor: string | null   (ponto de partida do intervalo do Shift)
+
+Regras de clique (usando a lista `flat`, que já é a ordem visual das linhas):
+  - Clique simples      → abre o arquivo (comportamento atual), selection = {path}, anchor = path.
+  - Ctrl/Cmd + clique   → alterna o item na selection, anchor = path, NÃO abre arquivo.
+  - Shift + clique      → selection = todas as linhas de `flat` entre anchor e o
+                          clicado (inclusive), NÃO abre arquivo. Ex.: clicar no 1 e
+                          Shift+clicar no 5 seleciona 1..5.
+  - Ctrl+Shift + clique → soma o intervalo à seleção existente.
+  - Teclado: Shift+↑/↓ estende a seleção a partir do anchor; Ctrl+A seleciona
+    tudo que está visível; Esc limpa.
+  - Pastas no intervalo entram na seleção (como no explorer), mas Shift+clique
+    numa pasta não expande/recolhe.
+
+Visual: reaproveitar a classe que já existe (tree-row-selected) para as linhas
+na selection — nada de estilo novo. Usar aria-multiselectable="true" no
+role="tree" e aria-selected em cada linha.
+
+Ações em lote (menu de contexto quando selection.size > 1):
+  - Excluir (lixeira) N itens — um confirm só
+  - Copiar caminhos
+  - Abrir todos (só arquivos)
+  - Arrastar vários (se/quando a árvore ganhar drag)
+  Clique direito numa linha fora da seleção → seleciona só ela (padrão explorer).
+
+Cuidados:
+  - Limpar da selection caminhos que sumirem (rename/delete/onFsChange).
+  - Recolher uma pasta não apaga a seleção dos filhos, mas Shift usa só o que
+    está visível.
+
+Teste: FileTree.test.tsx → clique no 1, Shift+clique no 5 → 5 linhas com
+       aria-selected; Ctrl+clique alterna; clique simples volta a 1 seleção.
+
+
+4) LARGURA MÁXIMA DAS ABAS + TOGGLE DE SCROLL LATERAL
+-----------------------------------------------------
+Objetivo: por padrão as abas não geram scroll horizontal — encolhem para caber
+(com um tamanho máximo quando há espaço e um mínimo legível). Um toggle ao lado
+do "+ ▾" (barra pane-actions em PaneBar.tsx ~linha 727) liga o modo antigo, com
+scroll lateral.
+
+Como:
+  - Configuração nova em src/settings.ts: tabsScroll: boolean (padrão false),
+    persistida. Toggle = botão ícone ao lado do "+ ▾", com title
+    "Rolar abas lateralmente" / "Ajustar abas à largura".
+  - Modo "ajustar" (CSS, classe no strip, ex.: .tabs-fit):
+      .tab        { flex: 1 1 auto; max-width: 200px; min-width: 64px; }
+      .tab-title  { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .tab-group  { flex: 1 1 auto; min-width: 0; }   (hoje é flex: 0 0 auto)
+      strip       { overflow-x: hidden; }  e desligar scroll-snap nesse modo.
+  - Quando nem no mínimo couber: as que sobram vão pro menu "All open tabs" (⌄)
+    que já existe, em vez de rolar. O botão ⌄ fica sempre visível nesse modo.
+  - A aba ativa nunca pode ficar escondida: se ela for uma das que sobram,
+    trocar de lugar com a última visível.
+  - Ver a interação com o grupo pinned sticky (.tab-group-pinned / tabSticky.ts)
+    e o "harbor" (blob da aba ativa) — no modo ajustar o sticky não é necessário.
+  - Opcional: mostrar o X só no hover/ativa quando a aba estiver estreita.
+
+Teste: com tabsScroll=false o strip não tem overflow-x; toggle persiste.
+
+
+5) COLAR IMAGEM NOS ARQUIVOS QUE SUPORTAM
+-----------------------------------------
+Escopo inicial (onde faz sentido colar imagem):
+  - Markdown (.md) no editor Monaco (modo source) e no preview, se editável.
+  - Notas (NoteView), se o editor delas for texto/markdown.
+  - Árvore de arquivos: Ctrl+V com imagem no clipboard numa pasta selecionada
+    → cria o arquivo de imagem nela (bônus).
+  Fora do escopo: código comum (.ts etc.), não colar binário em texto.
+
+Fluxo no .md:
+  1. Interceptar paste (listener 'paste' no DOM do editor, capture) e checar
+     e.clipboardData.items por type image/* ; se não tiver imagem, segue o
+     paste normal.
+  2. Gerar nome: <pasta do arquivo>/assets/<nome-do-md>-<yyyyMMdd-HHmmss>.png
+     (pasta configurável depois; criar a pasta se não existir).
+  3. Salvar os bytes: NÃO existe hoje comando pra gravar binário (fs_write_file
+     é string). Criar fs_write_bytes(path, bytes) em src-tauri/src/fsx.rs
+     (respeitando o mesmo confinamento de fs_write_file_confined) + ipc.ts.
+  4. Inserir no cursor: ![](assets/arquivo.png) com caminho RELATIVO ao .md.
+  5. Garantir que o preview de markdown resolve caminho relativo de imagem
+     local (conferir viewer de markdown; talvez precise convertFileSrc / asset
+     protocol do Tauri e liberar em capabilities/default.json).
+  - Projeto read-only (project.readOnly / isReadOnlyHost): bloquear com aviso.
+  - Linux/WebKitGTK: confirmar que clipboardData traz image/png ao colar print
+    (se não trouxer, fallback lendo o clipboard pelo Rust com arboard).
+
+Teste: simular paste com File image/png → chama fsWriteBytes com o caminho
+       esperado e insere o markdown no model.
+
+
+6) ALTERAÇÃO DA IA EM TEMPO REAL + AUTO SAVE
+--------------------------------------------
+Problema hoje: a IA (ou qualquer processo) grava o arquivo no disco e o editor
+não mostra. E não existe autosave.
+
+Diagnóstico (src/components/ProjectView/index.tsx, ipc.onFsChange ~linha 8373):
+  - O watcher detecta a mudança e relê o arquivo, mas para arquivo "code" ele
+    só faz patchFile(path, { external: newText }) → vira um aviso pendente
+    (acceptExternal / keepMine ~linha 8253) em vez de aplicar. Isso acontece
+    MESMO quando você não tem nada sem salvar (dirty = false). Por isso não
+    aparece em tempo real.
+  - Markdown/JSON etc. abertos em modo "source" (kind ≠ "code") caem no else e
+    só recebem patchFile({ bytes }) → o model do Monaco não é atualizado, então
+    o texto do editor fica velho até reabrir.
+
+6a) Tempo real (recarregar sozinho):
+  - Se o arquivo NÃO está dirty → aplicar direto no model, sem perguntar:
+      model.pushEditOperations / applyEdits com o range inteiro (ou um diff
+      mínimo por linhas) para manter cursor, scroll e o Ctrl+Z funcionando,
+      em vez de setValue (que pula o cursor pro início e zera o undo).
+    Depois: editorDisk.remember(path, newText) e patchFile({ dirty: false,
+    external: null }).
+  - Se ESTÁ dirty (você editou e a IA também) → manter o comportamento atual
+    (aviso "aceitar do disco / manter o meu"), que é o único caso que precisa
+    de decisão.
+  - Tratar também os arquivos que têm model mas não são "code" (markdown/json/
+    html em source): mesma regra acima; e se estiverem em preview, o patch de
+    bytes já re-renderiza (conferir que o preview de markdown re-renderiza).
+  - Bônus: destacar por ~1s as linhas que a IA mudou (decoration no Monaco),
+    pra você ver onde mexeu. Rolar só se a aba não estiver ativa/com foco.
+  - Cuidado com eco: o autosave (6b) grava no disco e gera fs:change; o
+    editorDisk.changed(path, newText, revision) já filtra quando o texto é o
+    mesmo que gravamos — garantir que continua filtrando.
+
+6b) Auto Save no menu (onde mostrou no print: menu ☰ da barra de título):
+  - Onde: src/components/WindowChrome.tsx → appMenu(). Adicionar um item
+    "Auto Save" com check, perto de "Settings…" (ou dentro de "File", logo
+    abaixo dos itens de projeto, como no VS Code). Ex.:
+        separator,
+        { label: "Auto Save", checked: autoSave, onClick: toggle },
+        bound("settings", "Settings…"),
+  - O MenuItem (shared/ContextMenu.tsx linha 9) não tem estado de marcado:
+    adicionar `checked?: boolean` e desenhar um ✓ à esquerda do label.
+  - Menu nativo (macOS / onde não é ownsWindowFrame): src-tauri/src/lib.rs
+    monta File/Edit/Tabs com Submenu::with_items (~linha 290) → adicionar
+    CheckMenuItem "Auto Save" no File e sincronizar o estado com o front.
+  - Atalho opcional em shared/shortcuts.json (ex.: sem atalho por padrão).
+  - Setting em src/settings.ts:
+        autoSave: "off" | "afterDelay" | "onFocusChange"   (padrão "afterDelay"?)
+        autoSaveDelayMs: 1000
+    O toggle do menu liga/desliga (off ↔ afterDelay); a escolha fina fica em
+    Settings (SettingsDialog + settingsIndex.ts para aparecer na busca).
+  - Implementação:
+      * afterDelay: onDidChangeModelContent no model de cada arquivo aberto →
+        debounce de autoSaveDelayMs → saveFile(path) (já existe, ~linha 8177).
+      * onFocusChange: salvar ao trocar de aba / janela perder foco (blur).
+      * Pular: projeto read-only, arquivo com aviso externo pendente
+        (external != null), arquivos blocked, diff view, untitled.
+      * Antes de rodar uma IA/commit: salvar tudo pendente (evita a IA ler
+        versão velha do disco).
+  - Com autosave ligado, o caso "dirty + IA mudou" quase some, porque seu
+    texto já foi pro disco antes da IA ler.
+
+Teste:
+  - onFsChange com arquivo não-dirty → model atualizado, sem `external`,
+    cursor preservado.
+  - onFsChange com arquivo dirty → continua com `external` (aviso).
+  - Markdown em source → model atualizado.
+  - autoSave afterDelay: digitar → após o delay chama fsWriteFile uma vez.
+  - Menu mostra "Auto Save" marcado/desmarcado e alterna o setting.
+
+
+VERIFICAÇÃO FINAL
+-----------------
+  - Rodar os testes de PaneBar, FileTree, FileView/MonacoEditor e cargo check.
+  - Testar no app de verdade (Linux): botão do meio, Shift/Ctrl na árvore,
+    muitas abas abertas com e sem o toggle, colar print num .md, e trocar
+    rápido entre 5–10 arquivos abertos.

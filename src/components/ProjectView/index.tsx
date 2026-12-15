@@ -1,4 +1,6 @@
 import { publishAgentLives, type AgentLifeEntry } from "../../agentLifeRegistry";
+import { UsageView } from "../UsageView";
+import { OPEN_USAGE } from "../StatusBar";
 import { publishAwarenessRoster } from "../../awareness/roster";
 import {
   decideAttachedTabActivation,
@@ -68,7 +70,7 @@ import {
   type TerminalSplitNode,
 } from "../../terminalGroups";
 import { terminalMinimumContrast } from "../../terminalContrast";
-import { getSettings, SETTINGS_CHANGE_EVENT, updateSettings } from "../../settings";
+import { getSettings, SETTINGS_CHANGE_EVENT, subscribeSettings, updateSettings } from "../../settings";
 import { canHandOver, carriedFlags, CONTINUE_PROMPT, earliestReset, handoverLine, limitKey, limitResetAt, nextAccount, windowSpent, withPrompt } from "../../accountPool";
 import { handOver, type HandoverResult } from "../../accountHandover";
 import { agentLife as lifeOfSession } from "../../../shared/agentLife";
@@ -260,6 +262,9 @@ import {
   PullRequestIcon,
   RestartIcon,
   SettingsIcon,
+  CollapseAllIcon,
+  SplitSideIcon,
+  TrashIcon,
   StopIcon,
   TeamIcon,
   TerminalIcon,
@@ -434,6 +439,7 @@ import { viewerKindFor } from "../viewers";
 import { basename } from "../../paths";
 import {
   blockForOpen,
+  isBinaryExtension,
   looksBinary,
   sizeLimitFor,
   type OpenBlock,
@@ -495,6 +501,24 @@ import {
 } from "../../useHeldModifier";
 import { GitPanel } from "../GitPanel";
 import { TicketsPanel, type AgentTarget } from "../TicketsPanel";
+import { DevBrainPanel } from "../DevBrainPanel";
+import {
+  branchForTask,
+  claimTask,
+  DEVBRAIN_CANCELLED,
+  devbrainRuns,
+  finishRun,
+  needsPlan,
+  planTask,
+  reportPlan,
+  runTabTitle,
+  saveAttachments,
+  taskBrief,
+  trackRun,
+  updateRun,
+  type DevbrainRun,
+  type DevbrainTask,
+} from "../../devbrain";
 import { PrsPanel } from "../PrsPanel";
 import { ServersPanel } from "../ServersPanel";
 import {
@@ -764,6 +788,43 @@ const DOC_STACK_ICONS: Record<string, ReactNode> = {
 
 const decoder = new TextDecoder();
 
+/** Troca o texto de um model pelo que está no disco mexendo só no trecho que
+ *  mudou: o cursor e a rolagem de quem está olhando ficam no lugar e o Ctrl+Z
+ *  desfaz a mudança de fora. As linhas alteradas piscam por um instante. */
+function applyExternalText(model: monaco.editor.ITextModel, next: string) {
+  const prev = model.getValue();
+  if (prev === next) return;
+  let start = 0;
+  const max = Math.min(prev.length, next.length);
+  while (start < max && prev.charCodeAt(start) === next.charCodeAt(start)) start++;
+  let endPrev = prev.length;
+  let endNext = next.length;
+  while (
+    endPrev > start &&
+    endNext > start &&
+    prev.charCodeAt(endPrev - 1) === next.charCodeAt(endNext - 1)
+  ) {
+    endPrev--;
+    endNext--;
+  }
+  const from = model.getPositionAt(start);
+  const to = model.getPositionAt(endPrev);
+  const range = new monaco.Range(from.lineNumber, from.column, to.lineNumber, to.column);
+  model.pushStackElement();
+  model.pushEditOperations([], [{ range, text: next.slice(start, endNext) }], () => null);
+  model.pushStackElement();
+  const end = model.getPositionAt(endNext);
+  const ids = model.deltaDecorations([], [
+    {
+      range: new monaco.Range(from.lineNumber, 1, end.lineNumber, 1),
+      options: { isWholeLine: true, className: "external-change-flash" },
+    },
+  ]);
+  setTimeout(() => {
+    if (!model.isDisposed()) model.deltaDecorations(ids, []);
+  }, 1200);
+}
+
 /** Workflow run folders and EGM resources live inside the project, so the
  *  ordinary scoped fs commands reach them. */
 const workflowRunFilesIo: WorkflowRunFilesIo = {
@@ -787,6 +848,18 @@ const workflowRunFilesIo: WorkflowRunFilesIo = {
  *  The webview engine needs none of that: its page lives in a native view whose
  *  layout has nothing to do with this div, so `display: none` is exactly right
  *  and browserHost hides the view itself. */
+const TERM_PANEL_HEIGHT_KEY = "ztide.terminalPanel.height";
+const TERM_PANEL_MIN = 120;
+/** Cabeçalho do painel de terminal (título + ações). */
+const TERM_PANEL_HEAD = 30;
+/** Lista de terminais à direita do painel, quando há mais de um. */
+const TERM_PANEL_LIST = 180;
+
+/** Um percentual vertical da área de edição, que encolhe quando o painel de
+ *  terminal está aberto (o painel ocupa `--panel-h` embaixo). */
+const editorY = (fraction: number) =>
+  `calc((100% - var(--panel-h, 0px)) * ${fraction})`;
+
 function hostStyle(front: boolean, keepLaidOut: boolean): CSSProperties {
   if (front) return { display: "block" };
   if (!keepLaidOut) return { display: "none" };
@@ -1110,6 +1183,37 @@ const ProjectViewBody = memo(function ProjectViewBody({
     () => tabs.filter((tab) => !pendingAgentIds.has(tab.id)),
     [tabs, pendingAgentIds],
   );
+  // ---- Painel de terminal de baixo (Ctrl+J), como o do VS Code ----
+  // Os terminais do painel continuam no mesmo container que os outros (tirar um
+  // Term do lugar desmonta e mata o PTY); só a posição deles muda.
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelHeight, setPanelHeight] = useState(() => {
+    const saved = Number(localStorage.getItem(TERM_PANEL_HEIGHT_KEY));
+    return saved >= TERM_PANEL_MIN ? saved : 280;
+  });
+  const [panelMax, setPanelMax] = useState<number | null>(null);
+  const [panelActiveId, setPanelActiveId] = useState<string | null>(null);
+  const togglePanelRef = useRef<() => void>(() => {});
+  const openShellRef = useRef<(cwd: string) => void>(() => {});
+  const moveTabToPanelRef = useRef<(id: string) => void>(() => {});
+  const panelTabs = useMemo(
+    () =>
+      visibleTabs.filter(
+        (t): t is TermSubTab => t.type === "terminal" && t.dock === "panel",
+      ),
+    [visibleTabs],
+  );
+  const activePanelTab =
+    panelTabs.find((t) => t.id === panelActiveId) ?? panelTabs[panelTabs.length - 1];
+  const activePanelGroup = activePanelTab
+    ? (activePanelTab.panelGroup ?? activePanelTab.id)
+    : null;
+  const panelGroupMembers = panelTabs.filter(
+    (t) => (t.panelGroup ?? t.id) === activePanelGroup,
+  );
+  const panelShown = panelOpen && panelTabs.length > 0;
+  const panelListShown = panelTabs.length > 1;
+  const panelH = panelMax ?? panelHeight;
   /** Every pip whose tab still exists — what gets RENDERED, including the one
    *  whose tab is in front. That one is rendered hidden rather than dropped:
    *  where the user dragged it, how wide they made it and whether it is
@@ -1975,6 +2079,7 @@ const ProjectViewBody = memo(function ProjectViewBody({
       paneGroup?: string,
       runIdentity?: { componentId: string; runCommandId: string },
       spawnedTask?: TermSubTab["spawnedTask"],
+      dock?: { panelGroup: string },
     ) => {
       if(project.readOnly||isReadOnlyHost()){onNotice("This project is read-only. Terminal and agent execution is unavailable.");return "";}
       const id = tabId();
@@ -2039,9 +2144,10 @@ const ProjectViewBody = memo(function ProjectViewBody({
           componentId: runIdentity?.componentId,
           runCommandId: runIdentity?.runCommandId,
           spawnedTask,
+          ...(dock ? { dock: "panel" as const, panelGroup: dock.panelGroup } : {}),
         },
       ]);
-      if (activate) setActiveTabId(id);
+      if (activate && !dock) setActiveTabId(id);
       if (pendingAccount && launchedCli) {
         void ipc
           .profileEnv(launchedCli, pendingAccount)
@@ -3095,6 +3201,111 @@ const ProjectViewBody = memo(function ProjectViewBody({
     [addTerminal, onNotice, getInstalled, switchTo],
   );
 
+  /** Take a DevBrain task and put its agent to work in a worktree of its own.
+   *  From the claim on, the hub counts on this app: every way out either
+   *  leaves the agent running or reports the failure. */
+  const startDevbrainTask = useCallback(
+    async (task: DevbrainTask, repo: string) => {
+      if (project.readOnly || isReadOnlyHost()) throw new Error("Este projeto é somente leitura.");
+      const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+      const cli = agentCliFor(task.agent);
+      if (!cli || !getInstalled()[cli.bin])
+        throw new Error(`O ${cli?.name ?? task.agent} não está instalado nesta máquina.`);
+      const claimed = await claimTask(task.id, task.project);
+      const branch = branchForTask(claimed);
+      trackRun({
+        taskId: claimed.id,
+        projectId: project.id,
+        slug: claimed.project,
+        title: claimed.title,
+        repo,
+        branch,
+        path: "",
+        phase: "Preparando…",
+      });
+      try {
+        const files = await saveAttachments(claimed);
+        const branches = await ipc.gitBranches(repo);
+        const known = branches.some((b) => b.name === branch);
+        if (!known && claimed.branchMode === "existing")
+          throw new Error(`A branch ${branch} não existe neste repositório.`);
+        const base = branches.find((b) => b.name === claimed.baseBranch);
+        if (!known && claimed.baseBranch && !base)
+          throw new Error(`A branch base ${claimed.baseBranch} não existe neste repositório.`);
+        const r = await switchTo(
+          repo,
+          {
+            kind: "workspace",
+            branch,
+            create: !known,
+            base: base && (base.remote_only ? `origin/${base.name}` : base.name),
+          },
+          { because: `a tarefa ${claimed.title}` },
+        );
+        if (r.kind !== "settled")
+          throw new Error(r.kind === "refused" ? r.detail : "A criação da cópia de trabalho foi cancelada.");
+        const launch = async (plan: string) => {
+          // Cancelled while it was being prepared: there is nothing to open.
+          if (!devbrainRuns().some((run) => run.taskId === claimed.id))
+            throw new Error("A tarefa foi encerrada antes de o agente começar.");
+          const seed = taskBrief(claimed, branch, files, plan);
+          const start = await startCommandParked(
+            cli.id,
+            seed,
+            repo,
+            claimed.execModel ? { model: claimed.execModel } : undefined,
+            unattendedContextFor(r.path, repo),
+          );
+          if (!start) throw new Error(`Não consegui montar o comando do ${cli.name}.`);
+          // Before the terminal: the agent's first turn is matched by this path.
+          updateRun(claimed.id, { path: r.path, branch: r.branch ?? branch, phase: undefined });
+          const id = addTerminal(r.path, start.command, runTabTitle(claimed), cli.icon);
+          if (!id) throw new Error("Não consegui abrir o terminal.");
+          if (start.typePrompt) pendingTerminalPrompts.current.set(id, seed);
+        };
+        if (!needsPlan(claimed)) return await launch(claimed.plan ?? "");
+        // Planning takes minutes: it goes on by itself, and the panel shows it.
+        updateRun(claimed.id, {
+          phase: `Planejando${claimed.planModel ? ` com ${claimed.planModel}` : ""}…`,
+        });
+        void planTask(claimed, r.path, files)
+          .then(async (plan) => {
+            reportPlan(claimed.id, plan);
+            await launch(plan);
+          })
+          .catch(async (err) => {
+            // Ended by the person: they already know.
+            if (!devbrainRuns().some((run) => run.taskId === claimed.id)) return;
+            const why = message(err);
+            await finishRun(claimed.id, "failed", why).catch(() => {});
+            onNotice(`A tarefa não começou: ${claimed.title}`, "error", { body: why });
+          });
+      } catch (err) {
+        const why = message(err);
+        await finishRun(claimed.id, "failed", why).catch(() => {});
+        throw new Error(why);
+      }
+    },
+    [project.id, project.readOnly, getInstalled, switchTo, addTerminal, onNotice],
+  );
+  const devbrainTab = useCallback(
+    (run: DevbrainRun) =>
+      tabsRef.current.find(
+        (t): t is TermSubTab =>
+          t.type === "terminal" && t.cwd === run.path && t.launchTitle === runTabTitle(run),
+      ),
+    [],
+  );
+  useEffect(() => {
+    const stop = (e: Event) => {
+      const run = (e as CustomEvent<DevbrainRun>).detail;
+      const pty = run.projectId === project.id ? devbrainTab(run)?.ptyId : null;
+      if (pty != null) void ipc.ptyKill(pty).catch(() => {});
+    };
+    window.addEventListener(DEVBRAIN_CANCELLED, stop);
+    return () => window.removeEventListener(DEVBRAIN_CANCELLED, stop);
+  }, [project.id, devbrainTab]);
+
   /** Create or reuse the ticket's worktree and start an agent in it. The one
    *  implementation both the Issues panel and the ticket tab call. */
   const startTicketWork = useCallback(
@@ -3345,6 +3556,23 @@ const ProjectViewBody = memo(function ProjectViewBody({
     setTabs((previous) => [...previous, { id, type: "workflows" }]);
     setActiveTabId(id);
   }, [activateOpenedTab]);
+
+  /** The usage tab, from the status bar. One per project, like workflows. */
+  const openUsage = useCallback(() => {
+    const existing = tabsRef.current.find((tab) => tab.type === "usage");
+    if (existing) {
+      activateOpenedTab(existing.id);
+      return;
+    }
+    const id = tabId();
+    setTabs((previous) => [...previous, { id, type: "usage" }]);
+    setActiveTabId(id);
+  }, [activateOpenedTab]);
+  useEffect(() => {
+    if (!visible) return;
+    window.addEventListener(OPEN_USAGE, openUsage);
+    return () => window.removeEventListener(OPEN_USAGE, openUsage);
+  }, [visible, openUsage]);
 
   /** Open the agent-instructions tab, focused on one file when a panel row
    *  asked for it. One per project, like the history tab. */
@@ -5404,7 +5632,7 @@ const ProjectViewBody = memo(function ProjectViewBody({
         closeTabRef.current(activeTabIdRef.current, "user");
     };
     const newTerminalHandler = () => {
-      void pickComponent("New shell").then((selection) => selection && addTerminal(selection.component.path));
+      void pickComponent("New shell").then((selection) => selection && openShellRef.current(selection.component.path));
     };
     const toggleSidebarHandler = () => {
       setPinned((v) => !v);
@@ -5589,6 +5817,12 @@ const ProjectViewBody = memo(function ProjectViewBody({
       if (moveDirection) {
         e.preventDefault();
         movePaneRef.current(moveDirection);
+        return;
+      }
+      if (matches(e, "toggle-terminal-panel")) {
+        e.preventDefault();
+        e.stopPropagation();
+        togglePanelRef.current();
         return;
       }
       if (matches(e, "split-pane-right")) {
@@ -7806,12 +8040,28 @@ const ProjectViewBody = memo(function ProjectViewBody({
       const existing = tabsRef.current.find(
         (t) => t.type === "file" && t.file.path === path,
       ) as FileSubTab | undefined;
+      // Já aberto: troca de aba na hora. O watcher (onFsChange) mantém o
+      // conteúdo em dia, e um viewer sem bytes pede os seus ao ficar ativo —
+      // reler o disco aqui só atrasava a troca.
+      if (existing && !opts?.diff && !opts?.force && !existing.file.blocked) {
+        if (opts?.activate !== false) activateOpenedTab(existing.id);
+        return;
+      }
       const kind = viewerKindFor(path);
       // Ask the size before reading the bytes. A .zip or a multi-gigabyte log
       // used to be pulled across IPC in full and only then found unrenderable,
       // by which point the tab was already frozen and the memory already spent.
       let blocked: OpenBlock | null = null;
       let bytes: Uint8Array | null = null;
+      // A leitura sai junto com o stat (em paralelo): o limite de tamanho já
+      // vem do tipo, e o leitor do Rust recusa passar dele, então um arquivo
+      // grande nunca chega a ser carregado. Se falhar (fora das pastas do
+      // projeto, por exemplo), relê depois do stat como antes.
+      const early =
+        !opts?.force && !isBinaryExtension(path)
+          ? ipc.fsReadFile(path, sizeLimitFor(kind))
+          : null;
+      early?.catch(() => {});
       try {
         const stat = await ipc.fsStat(path).catch(async (err) => {
           // Outside every project folder: every open path asks for that one
@@ -7822,10 +8072,9 @@ const ProjectViewBody = memo(function ProjectViewBody({
         });
         blocked = opts?.force ? null : blockForOpen(path, kind, stat.size);
         if (!blocked) {
-          bytes = await ipc.fsReadFile(
-            path,
-            opts?.force ? stat.size : sizeLimitFor(kind),
-          );
+          const read = () =>
+            ipc.fsReadFile(path, opts?.force ? stat.size : sizeLimitFor(kind));
+          bytes = early ? await early.catch(read) : await read();
           // Extensions that claim nothing (.dat, .pack, no extension at all)
           // only give themselves away in the bytes.
           if (kind === "code" && looksBinary(bytes)) {
@@ -7864,7 +8113,11 @@ const ProjectViewBody = memo(function ProjectViewBody({
       if (!blocked && bytes && opts?.diff && diffable) {
         diffOriginal = await ipc.gitHeadContent(path).catch(() => null);
       }
-      if (bytes && (kind === "code" || diffOriginal != null)) {
+      // Um arquivo de texto vazio (um .md recém-criado) não tem o que mostrar
+      // no preview: abre direto no editor, senão a tela fica em branco sem
+      // lugar para digitar.
+      const emptyText = Boolean(bytes && bytes.length === 0 && diffable && !blocked);
+      if (bytes && (kind === "code" || diffOriginal != null || emptyText)) {
         const text = decoder.decode(bytes);
         await editorDisk.current.remember(path, text);
         modelFor(path, text);
@@ -7900,7 +8153,7 @@ const ProjectViewBody = memo(function ProjectViewBody({
             view:
               diffOriginal != null
                 ? "diff"
-                : kind === "code"
+                : kind === "code" || emptyText
                   ? "source"
                   : "preview",
             diffOriginal,
@@ -7921,10 +8174,13 @@ const ProjectViewBody = memo(function ProjectViewBody({
       path: string,
       opts?: { diff?: boolean; force?: boolean; activate?: boolean },
     ) => {
-      setOpeningPath(path);
+      // O spinner só aparece se a abertura demorar: numa troca rápida ele
+      // piscava e re-renderizava a árvore inteira a cada clique.
+      const spinner = setTimeout(() => setOpeningPath(path), 150);
       try {
         await openFileNow(path, opts);
       } finally {
+        clearTimeout(spinner);
         // A later click owns the indicator; only clear our own.
         setOpeningPath((current) => (current === path ? null : current));
       }
@@ -8055,7 +8311,8 @@ const ProjectViewBody = memo(function ProjectViewBody({
     (path: string) => {
       const file = findFile(path);
       if (file?.external == null) return;
-      monaco.editor.getModel(monaco.Uri.file(path))?.setValue(file.external);
+      const model = monaco.editor.getModel(monaco.Uri.file(path));
+      if (model) applyExternalText(model, file.external);
       patchFile(path, { external: null, dirty: false });
     },
     [patchFile],
@@ -8069,6 +8326,75 @@ const ProjectViewBody = memo(function ProjectViewBody({
     },
     [patchFile],
   );
+
+  // ---------- auto save ----------
+  // afterDelay: salva cada arquivo `autoSaveDelayMs` depois da última edição.
+  // onFocusChange: salva ao trocar de aba ou quando a janela perde o foco.
+  // Nos dois modos, perder o foco da janela salva tudo o que estiver pendente
+  // (é a hora em que um agente costuma ler o arquivo).
+  const autoSave = useSyncExternalStore(subscribeSettings, () => getSettings().autoSave);
+  const autoSaveDelay = useSyncExternalStore(subscribeSettings, () => getSettings().autoSaveDelayMs);
+  const autoSavable = useCallback(
+    (path: string) => {
+      if (readOnly) return false;
+      const f = findFile(path);
+      return Boolean(
+        f && f.dirty && f.external == null && !f.blocked && f.view !== "diff",
+      );
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [readOnly],
+  );
+  const saveAllPending = useCallback(() => {
+    for (const t of tabsRef.current) {
+      if (t.type === "file" && autoSavable(t.file.path)) void saveFile(t.file.path);
+    }
+  }, [autoSavable, saveFile]);
+  const autoSaveModelsKey = tabs
+    .filter((t): t is FileSubTab => t.type === "file")
+    .map((t) => `${t.file.path}\u0000${t.file.view}`)
+    .join("\n");
+  useEffect(() => {
+    if (autoSave !== "afterDelay" || readOnly) return;
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const subs: { dispose(): void }[] = [];
+    for (const path of new Set(
+      autoSaveModelsKey.split("\n").filter(Boolean).map((k) => k.split("\u0000")[0]),
+    )) {
+      const model = monaco.editor.getModel(monaco.Uri.file(path));
+      if (!model) continue;
+      subs.push(
+        model.onDidChangeContent(() => {
+          clearTimeout(timers.get(path));
+          timers.set(
+            path,
+            setTimeout(() => {
+              timers.delete(path);
+              if (autoSavable(path)) void saveFile(path);
+            }, autoSaveDelay),
+          );
+        }),
+      );
+    }
+    return () => {
+      for (const d of subs) d.dispose();
+      for (const t of timers.values()) clearTimeout(t);
+    };
+  }, [autoSave, autoSaveDelay, autoSaveModelsKey, autoSavable, readOnly, saveFile]);
+  useEffect(() => {
+    if (autoSave === "off" || readOnly) return;
+    const onBlur = () => saveAllPending();
+    window.addEventListener("blur", onBlur);
+    return () => window.removeEventListener("blur", onBlur);
+  }, [autoSave, readOnly, saveAllPending]);
+  const lastActiveForSave = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = lastActiveForSave.current;
+    lastActiveForSave.current = activeTabId;
+    if (autoSave !== "onFocusChange" || !prev || prev === activeTabId) return;
+    const tab = tabsRef.current.find((t) => t.id === prev);
+    if (tab?.type === "file" && autoSavable(tab.file.path)) void saveFile(tab.file.path);
+  }, [activeTabId, autoSave, autoSavable, saveFile]);
 
   const toggleView = useCallback(
     async (path: string) => {
@@ -8100,32 +8426,37 @@ const ProjectViewBody = memo(function ProjectViewBody({
     const comps = componentsRef.current;
     setChangesLoading(true);
     try {
-      const results = await Promise.all(
-        comps.map((c) =>
-          ipc
-            .gitRepoStatus(c.path)
-            .then((s) => {
-              const files = [
-                ...s.conflicted,
-                ...s.staged,
-                ...s.unstaged,
-                ...s.untracked,
-              ];
-              const seen = new Set<string>();
-              const unique = files.filter((f) => {
-                if (seen.has(f.path)) return false;
-                seen.add(f.path);
-                return true;
-              });
-              return {
-                component: c.label,
-                repo: s.path,
-                files: unique,
-              } as ChangeGroup;
-            })
-            .catch(() => null),
-        ),
-      );
+      const group = (component: string, path: string): Promise<ChangeGroup> =>
+        ipc.gitRepoStatus(path).then((s) => {
+          const files = [
+            ...s.conflicted,
+            ...s.staged,
+            ...s.unstaged,
+            ...s.untracked,
+          ];
+          const seen = new Set<string>();
+          const unique = files.filter((f) => {
+            if (seen.has(f.path)) return false;
+            seen.add(f.path);
+            return true;
+          });
+          return { component, repo: s.path, files: unique };
+        });
+      const results = (
+        await Promise.all(
+          comps.map((c) =>
+            group(c.label, c.path)
+              .then((g) => [g])
+              // Not a repository: a folder of them shows each one it holds.
+              .catch(async () => {
+                const repos = await ipc.gitRepos([[c.label, c.path]]).catch(() => []);
+                return Promise.all(
+                  repos.filter((r) => r.nested).map((r) => group(r.name, r.path).catch(() => null)),
+                );
+              }),
+          ),
+        )
+      ).flat();
       const seenRepo = new Set<string>();
       const groups = results.filter(
         (g): g is ChangeGroup =>
@@ -8145,10 +8476,10 @@ const ProjectViewBody = memo(function ProjectViewBody({
     }
   }, []);
 
-  // Query git on mount and whenever the component set changes.
+  // Refresh when the project comes forward or its component set changes.
   useEffect(() => {
-    void refreshChanges();
-  }, [refreshChanges, rootsKey]);
+    if (visible) void refreshChanges();
+  }, [refreshChanges, rootsKey, visible]);
 
   // The fs watcher no longer *builds* the feed — it only live-diffs files that
   // are already open in a tab. Re-querying git is `git:change`'s job: it fires
@@ -8163,7 +8494,7 @@ const ProjectViewBody = memo(function ProjectViewBody({
       const mine = rootsRef.current.some(
         (r) => e.root === r || r.startsWith(e.root + "/") || e.root.startsWith(r + "/"),
       );
-      if (mine) void refreshChanges();
+      if (mine && visibleRef.current) void refreshChanges();
     });
     const unlisten = ipc.onFsChange(async (e) => {
       // A huge watcher burst deliberately stops retaining every native path.
@@ -8200,7 +8531,11 @@ const ProjectViewBody = memo(function ProjectViewBody({
         if (revision == null) continue;
         try {
           const bytes = await ipc.fsReadFile(path, sizeLimitFor(file.kind));
-          if (file.kind === "code") {
+          const liveModel = monaco.editor.getModel(monaco.Uri.file(path));
+          // Markdown/JSON/HTML abertos como texto também têm model: sem isto o
+          // editor deles ficava com o texto velho até reabrir.
+          if (file.kind !== "code") patchFile(path, { bytes });
+          if (file.kind === "code" || liveModel) {
             const newText = decoder.decode(bytes);
             if (!await editorDisk.current.changed(path, newText, revision)) continue;
             const model = monaco.editor.getModel(monaco.Uri.file(path));
@@ -8210,9 +8545,14 @@ const ProjectViewBody = memo(function ProjectViewBody({
             if (currentText == null || currentText === newText) {
               continue;
             }
+            // Sem edição sua pendente: aplica na hora (tempo real), mantendo
+            // cursor, rolagem e o Ctrl+Z. Só pergunta quando os dois mexeram.
+            if (model && !findFile(path)?.dirty) {
+              applyExternalText(model, newText);
+              patchFile(path, { external: null, dirty: false });
+              continue;
+            }
             patchFile(path, { external: newText });
-          } else {
-            patchFile(path, { bytes });
           }
         } catch {
           // mid-write; next event catches it
@@ -8241,9 +8581,12 @@ const ProjectViewBody = memo(function ProjectViewBody({
   // path that opens tabs without activating one can leave it there. The invariant
   // is worth holding here rather than at each of them: if there are tabs, one of
   // them is on screen.
+  // Terminais do painel (Ctrl+J) não contam: eles nunca são a aba da frente,
+  // e escolher um aqui brigava com o efeito que tira eles de lá (loop infinito).
   useEffect(() => {
-    if (activeTab || tabs.length === 0) return;
-    setActiveTabId(tabs[0].id);
+    if (activeTab) return;
+    const first = tabs.find((t) => !(t.type === "terminal" && t.dock === "panel"));
+    if (first) setActiveTabId(first.id);
   }, [activeTab, tabs]);
   // Publish the tab in front to the one channel anything can subscribe to
   // (activeView.ts). Only the visible project publishes — every open project
@@ -8757,6 +9100,8 @@ const ProjectViewBody = memo(function ProjectViewBody({
           return push({ id: tabId(), type: "task-history" });
         case "workflows":
           return push({ id: tabId(), type: "workflows" });
+        case "usage":
+          return push({ id: tabId(), type: "usage" });
         case "instructions":
           return push({ id: tabId(), type: "instructions", focus: t.focus });
         case "mcp":
@@ -9755,7 +10100,9 @@ const ProjectViewBody = memo(function ProjectViewBody({
                   cwd.startsWith(`${path}/`) ||
                   cwd.startsWith(`${path}-wt-`),
               ) ??
-            (await ipc.gitRepos([[project.name, cwd]]).catch(() => []))[0]?.path;
+            // A folder of repos is worked in as it is: a copy of one of them
+            // would leave the others out.
+            (await ipc.gitRepos([[project.name, cwd]]).catch(() => [])).find((r) => !r.nested)?.path;
           if (!repo) {
             onNotice(
               `${cli.name} opened in the current folder because it is not inside a Git repository.`,
@@ -9906,7 +10253,7 @@ const ProjectViewBody = memo(function ProjectViewBody({
     {
       label: "Shell",
       icon: <TerminalIcon size={15} />,
-      onClick: () => addTerminal(cwd),
+      onClick: () => openShellRef.current(cwd),
     },
     { label: "", separator: true },
     ...listedForLaunch(AGENT_CLIS, installed).map((cli) => ({
@@ -10313,6 +10660,7 @@ const ProjectViewBody = memo(function ProjectViewBody({
     const out: SubTab[] = [];
     for (const tab of visibleTabs) {
       if (tab.type === "terminal" && tab.run) continue;
+      if (tab.type === "terminal" && tab.dock === "panel") continue;
       if (isHiddenLineageTab(visibleTabs, tab)) continue;
       if (tab.type !== "terminal" || !tab.paneGroup) {
         out.push(tab);
@@ -12840,6 +13188,9 @@ const ProjectViewBody = memo(function ProjectViewBody({
                       },
                     },
                   ]),
+              ...(tab.paneGroup
+                ? []
+                : [{ label: "Mover para o painel de terminal", onClick: () => moveTabToPanelRef.current(tab.id) }]),
               {
                 label: tab.paneGroup ? "Close multiplexed tab" : "Close",
                 danger: true,
@@ -12909,13 +13260,132 @@ const ProjectViewBody = memo(function ProjectViewBody({
   const onToggleView = useCallback(() => {
     if (activeFileTab) void toggleView(activeFileTab.file.path);
   }, [activeFileTab, toggleView]);
+  // ---- Painel de terminal: ações ----
+  const focusTerminalSoon = (id: string) => {
+    // O Term de um terminal recém-criado ainda não montou: tenta por um instante.
+    let tries = 0;
+    const attempt = () => {
+      const handle = termHandles.current.get(id);
+      if (handle) handle.focus();
+      else if (tries++ < 20) window.setTimeout(attempt, 50);
+    };
+    window.setTimeout(attempt, 0);
+  };
+  const panelCwd = (): string | undefined => {
+    if (activePanelTab) return activePanelTab.cwd;
+    if (activeTermTab) return activeTermTab.cwd;
+    const file = activeFileTab?.file.path;
+    const owner = file
+      ? [...components]
+          .filter((c) => file.startsWith(`${c.path}/`))
+          .sort((a, b) => b.path.length - a.path.length)[0]
+      : undefined;
+    return owner?.path ?? components[0]?.path;
+  };
+  const newPanelTerminal = (split: boolean, cwd?: string) => {
+    const dir = cwd ?? panelCwd();
+    if (!dir) return;
+    const panelGroup = split && activePanelGroup ? activePanelGroup : `pg-${tabId()}`;
+    const id = addTerminal(dir, undefined, undefined, undefined, false, undefined, undefined, false,
+      undefined, undefined, undefined, { panelGroup });
+    if (!id) return;
+    setPanelActiveId(id);
+    setPanelOpen(true);
+    focusTerminalSoon(id);
+  };
+  const selectPanelTerminal = (id: string) => {
+    setPanelActiveId(id);
+    setPanelOpen(true);
+    focusTerminalSoon(id);
+  };
+  const lastEditorTabId = (except?: string) =>
+    [...visibleTabs]
+      .reverse()
+      .find(
+        (t) =>
+          t.id !== except &&
+          !(t.type === "terminal" && (t.dock === "panel" || t.run)),
+      )?.id ?? null;
+  const moveTabToPanel = (id: string) => {
+    const tab = tabsRef.current.find((t): t is TermSubTab => t.id === id && t.type === "terminal");
+    if (!tab || tab.paneGroup) return;
+    patchTabRaw(id, { dock: "panel", panelGroup: `pg-${id}` } as Partial<SubTab>);
+    if (activeTabIdRef.current === id) setActiveTabId(lastEditorTabId(id));
+    selectPanelTerminal(id);
+  };
+  const moveTabToEditor = (id: string) => {
+    patchTabRaw(id, { dock: undefined, panelGroup: undefined } as Partial<SubTab>);
+    setActiveTabId(id);
+    focusTerminalSoon(id);
+  };
+  const togglePanel = () => {
+    if (panelShown) {
+      setPanelOpen(false);
+      setPanelMax(null);
+      if (activeTabIdRef.current) focusTerminalSoon(activeTabIdRef.current);
+      return;
+    }
+    if (panelTabs.length === 0) {
+      newPanelTerminal(false);
+      return;
+    }
+    if (activePanelTab) selectPanelTerminal(activePanelTab.id);
+  };
+  const togglePanelMax = () => {
+    if (panelMax != null) {
+      setPanelMax(null);
+      return;
+    }
+    const full = contentRef.current?.clientHeight ?? 0;
+    if (full > TERM_PANEL_MIN * 2) setPanelMax(full - 40);
+  };
+  const startPanelResize = (event: React.PointerEvent) => {
+    event.preventDefault();
+    const startY = event.clientY;
+    const start = panelH;
+    const full = contentRef.current?.clientHeight ?? 800;
+    let latest = start;
+    const onMove = (e: PointerEvent) => {
+      latest = Math.round(
+        Math.min(Math.max(start + (startY - e.clientY), TERM_PANEL_MIN), Math.max(TERM_PANEL_MIN, full - 60)),
+      );
+      setPanelMax(null);
+      setPanelHeight(latest);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.classList.remove("term-panel-resizing");
+      localStorage.setItem(TERM_PANEL_HEIGHT_KEY, String(latest));
+    };
+    document.body.classList.add("term-panel-resizing");
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+  togglePanelRef.current = togglePanel;
+  moveTabToPanelRef.current = moveTabToPanel;
+  openShellRef.current = (cwd: string) => {
+    if (getSettings().terminalLocation === "panel") newPanelTerminal(false, cwd);
+    else addTerminal(cwd);
+  };
+  // Algo (um atalho, a lista de agentes, fechar a aba vizinha) pôs um terminal
+  // do painel como aba ativa da área de edição: mostra ele no painel.
+  useEffect(() => {
+    const tab = tabs.find((t) => t.id === activeTabId);
+    if (tab?.type !== "terminal" || tab.dock !== "panel") return;
+    setPanelActiveId(tab.id);
+    setPanelOpen(true);
+    setActiveTabId(lastEditorTabId(tab.id));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTabId, tabs]);
+
   const onNewShell = useCallback(() => {
     if (pendingSplitRef.current) {
       completePendingSplit({ title: "shell" });
       return;
     }
-    void pickComponent("New shell").then((selection) => selection && addTerminal(selection.component.path));
-  }, [addTerminal, completePendingSplit, pickComponent]);
+    void pickComponent("New shell").then((selection) => selection && openShellRef.current(selection.component.path));
+  }, [completePendingSplit, pickComponent]);
   const onLaunchCli = useCallback(
     async (cli: AgentCli, where?: "workspace" | "current") => {
       const selection = await pickComponent(`New ${cli.name}`, cli.id);
@@ -13497,6 +13967,8 @@ const ProjectViewBody = memo(function ProjectViewBody({
         return (
           <TicketsPanel page components={project.components.map((c) => ({ label: c.label, path: c.path }))} agentTargets={agentTargets} installed={installed} onStartWork={startTicketWork} onSendToAgent={sendTicketToAgent} onResearch={(t) => void researchTicket(t)} onOpenTicket={openTicket} onOpenIntegrations={() => window.dispatchEvent(new CustomEvent("canopy:open-settings", { detail: { tab: "integrations" } }))} onWorkflowEvent={dispatchWorkflowEvent} />
         );
+      case "usage":
+        return <UsageView />;
       case "task-history":
         return (
           <TaskHistoryView
@@ -13878,7 +14350,21 @@ const ProjectViewBody = memo(function ProjectViewBody({
           </button>
         </div>
       )}
-      <div className="project-content" ref={contentRef} data-agent-card-dock={cardDocked ? "1" : undefined}>
+      <div
+        className="project-content"
+        ref={contentRef}
+        data-agent-card-dock={cardDocked ? "1" : undefined}
+        data-term-panel={panelShown && !vibe ? "1" : undefined}
+        style={
+          panelShown && !vibe
+            ? ({
+                paddingBottom: panelH,
+                "--panel-h": `${panelH}px`,
+                "--panel-list-w": panelListShown ? `${TERM_PANEL_LIST}px` : "0px",
+              } as CSSProperties)
+            : undefined
+        }
+      >
         {tabs
           .filter((t): t is TermSubTab => t.type === "terminal")
           .map((tab) => {
@@ -13906,19 +14392,38 @@ const ProjectViewBody = memo(function ProjectViewBody({
                     tab.cwd.startsWith(`${component.path}/`),
                 )
                 .sort((a, b) => b.path.length - a.path.length)[0];
+            const panelIndex =
+              tab.dock === "panel"
+                ? panelGroupMembers.findIndex((member) => member.id === tab.id)
+                : -1;
             const shown =
               !vibe &&
               !softClosed &&
               visible &&
-              (pane != null || (!grouped && tab.id === activeTabId));
-            const paneStyle: CSSProperties = pane
+              (tab.dock === "panel"
+                ? panelShown && panelIndex >= 0
+                : pane != null || (!grouped && tab.id === activeTabId));
+            const panelCount = panelGroupMembers.length || 1;
+            const paneStyle: CSSProperties = tab.dock === "panel"
+              ? shown
+                ? {
+                    display: "block",
+                    position: "absolute",
+                    zIndex: 6,
+                    bottom: 0,
+                    height: `${Math.max(0, panelH - TERM_PANEL_HEAD)}px`,
+                    left: `calc((100% - var(--panel-list-w, 0px)) * ${panelIndex / panelCount})`,
+                    width: `calc((100% - var(--panel-list-w, 0px)) / ${panelCount})`,
+                  }
+                : { display: "none" }
+              : pane
               ? {
                   display: "block",
                   position: "absolute",
                   left: `${pane.left * 100}%`,
-                  top: `${pane.top * 100}%`,
+                  top: editorY(pane.top),
                   width: `${pane.width * 100}%`,
-                  height: `${pane.height * 100}%`,
+                  height: editorY(pane.height),
                 }
               : { display: shown ? "block" : "none" };
             return (
@@ -13928,9 +14433,13 @@ const ProjectViewBody = memo(function ProjectViewBody({
               // are clones of the live host, and a hidden host has to be
               // findable without the pane knowing anything about them.
               data-tab-id={tab.id}
-              className={`fill term-host ${grouped ? "term-host-multiplexed" : ""} ${paneFocus === "normal" ? "" : `term-host-${paneFocus}`} ${paneReposition?.sourceTabId === tab.id ? "term-host-pane-moving" : ""} ${paneReposition?.targetTabId === tab.id && paneReposition.sourceTabId !== tab.id ? "term-host-pane-target" : ""}`}
+              className={`fill term-host ${tab.dock === "panel" ? `term-host-panel ${panelIndex > 0 ? "term-host-panel-split" : ""}` : ""} ${grouped ? "term-host-multiplexed" : ""} ${paneFocus === "normal" ? "" : `term-host-${paneFocus}`} ${paneReposition?.sourceTabId === tab.id ? "term-host-pane-moving" : ""} ${paneReposition?.targetTabId === tab.id && paneReposition.sourceTabId !== tab.id ? "term-host-pane-target" : ""}`}
               style={paneStyle}
               onPointerDown={() => {
+                if (tab.dock === "panel") {
+                  setPanelActiveId(tab.id);
+                  return;
+                }
                 if (!group) return;
                 if (group.activeTabId !== tab.id) {
                   const next = { ...group, activeTabId: tab.id };
@@ -14084,7 +14593,9 @@ const ProjectViewBody = memo(function ProjectViewBody({
                   agentIdForCommand(tab.command),
                 )}
                 active={
-                  !vibe && !softClosed && tab.id === activeTabId && visible
+                  tab.dock === "panel"
+                    ? shown && tab.id === activePanelTab?.id
+                    : !vibe && !softClosed && tab.id === activeTabId && visible
                 }
                 streaming={shown}
                 attachId={tab.attachId}
@@ -14341,9 +14852,9 @@ const ProjectViewBody = memo(function ProjectViewBody({
               className={`multiplex-divider multiplex-divider-${divider.axis}`}
               style={{
                 left: `${divider.left * 100}%`,
-                top: `${divider.top * 100}%`,
+                top: editorY(divider.top),
                 width: `${divider.width * 100}%`,
-                height: `${divider.height * 100}%`,
+                height: editorY(divider.height),
               }}
               onPointerDown={(event) => startPaneResize(divider, event)}
               onDoubleClick={equalizePanes}
@@ -14359,9 +14870,9 @@ const ProjectViewBody = memo(function ProjectViewBody({
             className="pane-drop-preview"
             style={{
               left: `${paneDrop.rect.left * 100}%`,
-              top: `${paneDrop.rect.top * 100}%`,
+              top: editorY(paneDrop.rect.top),
               width: `${paneDrop.rect.width * 100}%`,
-              height: `${paneDrop.rect.height * 100}%`,
+              height: editorY(paneDrop.rect.height),
             }}
             aria-hidden
           />
@@ -14423,6 +14934,92 @@ const ProjectViewBody = memo(function ProjectViewBody({
             }}
           />
         )}
+        {panelShown && !vibe && visible && (
+          <div className="term-panel" style={{ height: panelH }}>
+            <div
+              className="term-panel-resize"
+              role="separator"
+              aria-orientation="horizontal"
+              title="Arraste para redimensionar · duplo clique para maximizar"
+              onPointerDown={startPanelResize}
+              onDoubleClick={togglePanelMax}
+            />
+            <div className="term-panel-head" style={{ height: TERM_PANEL_HEAD }}>
+              <span className="term-panel-title">Terminal</span>
+              {activePanelTab && (
+                <span className="term-panel-cwd" title={activePanelTab.cwd}>
+                  {basename(activePanelTab.cwd)}
+                </span>
+              )}
+              <span className="term-panel-actions">
+                <Button icon size="sm" variant="ghost" title="Novo terminal"
+                  aria-label="Novo terminal" onClick={() => newPanelTerminal(false)}>
+                  <span className="term-panel-glyph">+</span>
+                </Button>
+                <Button icon size="sm" variant="ghost" title="Dividir terminal (ao lado)"
+                  aria-label="Dividir terminal" onClick={() => newPanelTerminal(true)}>
+                  <SplitSideIcon size={14} />
+                </Button>
+                <Button icon size="sm" variant="ghost" title="Matar terminal"
+                  aria-label="Matar terminal"
+                  onClick={() => activePanelTab && closeTab(activePanelTab.id, "user")}>
+                  <TrashIcon size={13} />
+                </Button>
+                <Button icon size="sm" variant="ghost"
+                  title={panelMax != null ? "Restaurar tamanho do painel" : "Maximizar painel"}
+                  aria-label={panelMax != null ? "Restaurar tamanho do painel" : "Maximizar painel"}
+                  onClick={togglePanelMax}>
+                  <span className="term-panel-glyph">{panelMax != null ? "▾" : "▴"}</span>
+                </Button>
+                <Button icon size="sm" variant="ghost" title={`Ocultar painel (${format("toggle-terminal-panel")})`}
+                  aria-label="Ocultar painel" onClick={togglePanel}>
+                  ✕
+                </Button>
+              </span>
+            </div>
+            {panelListShown && (
+              <div className="term-panel-list" style={{ top: TERM_PANEL_HEAD, width: TERM_PANEL_LIST }}>
+                {panelTabs.map((t, i) => {
+                  const group = t.panelGroup ?? t.id;
+                  const prevSame = i > 0 && (panelTabs[i - 1].panelGroup ?? panelTabs[i - 1].id) === group;
+                  const nextSame = i < panelTabs.length - 1 && (panelTabs[i + 1].panelGroup ?? panelTabs[i + 1].id) === group;
+                  const branch = prevSame ? (nextSame ? "mid" : "last") : nextSame ? "first" : "";
+                  return (
+                    <div
+                      key={t.id}
+                      className={`term-panel-row ${t.id === activePanelTab?.id ? "term-panel-row-active" : ""}`}
+                      title={t.cwd}
+                      onClick={() => selectPanelTerminal(t.id)}
+                      onContextMenu={(e) =>
+                        tabMenu.open(e, [
+                          { label: "Dividir", onClick: () => { setPanelActiveId(t.id); window.setTimeout(() => newPanelTerminal(true, t.cwd), 0); } },
+                          { label: "Mover para a área de edição", onClick: () => moveTabToEditor(t.id) },
+                          { label: "Matar terminal", danger: true, onClick: () => closeTab(t.id, "user") },
+                        ])
+                      }
+                    >
+                      <span className={`term-panel-branch ${branch ? `term-panel-branch-${branch}` : ""}`} aria-hidden />
+                      <TerminalIcon size={12} />
+                      <span className="term-panel-name">{tabName(t)}</span>
+                      <button
+                        type="button"
+                        className="term-panel-row-close"
+                        aria-label={`Matar ${tabName(t)}`}
+                        title="Matar terminal"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          closeTab(t.id, "user");
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
         {/* Doc tabs, mounted for as long as they're open and shown by display
             like the terminals above — see docTabView. Each pane carries its own
             boundary: a view throwing (a PR diff, an editor, a ticket) must not
@@ -14442,7 +15039,7 @@ const ProjectViewBody = memo(function ProjectViewBody({
             <ErrorBoundary label="this tab">{paneFor(tab)}</ErrorBoundary>
           </div>
         ))}
-        {visibleTabs.length === 0 && (
+        {visibleTabs.length - panelTabs.length === 0 && (
           <div className="editor-empty">
             <h2>{project.name}</h2>
             {/* Missing foundations the CLI installers themselves need (Node for
@@ -14956,6 +15553,11 @@ const ProjectViewBody = memo(function ProjectViewBody({
             <span>Components & files</span>
             <span className="side-head-actions">
               <Button icon size="sm" variant="ghost" title="Refresh files" onClick={() => setTreeRefreshRevision(v => v + 1)}><RestartIcon size={14}/></Button>
+              <Button icon size="sm" variant="ghost" title="Recolher todas as pastas"
+                aria-label="Recolher todas as pastas"
+                onClick={() => setOpenSections(Object.fromEntries(components.map((c) => [c.path, false])))}>
+                <CollapseAllIcon size={14}/>
+              </Button>
               <Button icon size="sm" variant="ghost" title="Edit project" onClick={onEdit}><SettingsIcon size={14}/></Button>
             </span>
           </div>
@@ -14968,7 +15570,7 @@ const ProjectViewBody = memo(function ProjectViewBody({
           onStop={(ptyId) => void ipc.ptyKill(ptyId)}
           onOpenRun={setActiveTabId}
           onOpenPreview={(url) => openPreview(url)}
-          onNewTerminal={(path) => addTerminal(path)}
+          onNewTerminal={(path) => openShellRef.current(path)}
           // The agent named on a workspace row is a terminal this project
           // already owns, so this focuses it rather than attaching a new view.
           onOpenAgent={(ptyId) => {
@@ -15020,7 +15622,7 @@ const ProjectViewBody = memo(function ProjectViewBody({
                     title={`New terminal in ${c.label}`}
                     onClick={(e) => {
                       e.stopPropagation();
-                      addTerminal(c.path);
+                      openShellRef.current(c.path);
                     }}>
                     <TerminalIcon size={13} />
                   </Button>
@@ -15152,6 +15754,7 @@ const ProjectViewBody = memo(function ProjectViewBody({
                     </div>
                   )}
                   <FileTree
+                    visible={visible && sideOpen && (sideTab === "files" || sideTab === "servers")}
                     readOnly={readOnly}
                     refreshRevision={treeRefreshRevision}
                     roots={[c.path]}
@@ -15259,6 +15862,20 @@ const ProjectViewBody = memo(function ProjectViewBody({
             );
           }}
           onOpenAll={() => openCollectionPage("issues-list")}
+        />
+      ))}
+      {sidePane("devbrain", () => (
+        <DevBrainPanel
+          projectId={project.id}
+          components={project.components.map((c) => ({ label: c.label, path: c.path }))}
+          visible={sideTab === "devbrain" && visible && sideOpen}
+          onStart={startDevbrainTask}
+          onShowRun={(run) => {
+            const tab = devbrainTab(run);
+            if (tab) setActiveTabId(tab.id);
+            else onNotice("O terminal desta tarefa não está mais aberto.");
+          }}
+          onNotice={onNotice}
         />
       ))}
       {sidePane("tasks", () => (

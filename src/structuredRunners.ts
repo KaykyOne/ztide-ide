@@ -80,6 +80,10 @@ export interface StructuredRunner {
    *  whose `args` expect the prompt on stdin. A oneshot-tier runner without
    *  this gets `args(...)` plus the prompt (see `brainArgs`). */
   oneshotArgs?(o: StructuredRunnerLaunch, prompt: string): string[];
+  /** Complete argv for a planner: reads the project and the listed MCP tools,
+   *  changes nothing, and ends with the plan as its answer. Absent = the
+   *  read-only one-shot (`brainArgs`) already does that. */
+  planArgs?(o: StructuredRunnerLaunch, prompt: string): string[];
   /** Complete argv that resumes session `o.policy.sessionId` headlessly and
    *  runs `command` (the harness's compaction command and its instructions,
    *  harness.ts HARNESS_COMPACT_COMMAND) as its one message, then exits.
@@ -301,6 +305,21 @@ export const CLAUDE_RUNNER: StructuredRunner = {
     ...(o.policy.systemPromptAppend
       ? ["--append-system-prompt", o.policy.systemPromptAppend]
       : []),
+    ...(o.additionalDirectories ?? []).flatMap((dir) => ["--add-dir", dir]),
+    ...(o.policy.model ? ["--model", o.policy.model] : []),
+    ...claudePermissionArgs(o.policy),
+    "--",
+    prompt,
+  ],
+  // Unlike a brain call it keeps the person's MCP servers, since a plan needs the
+  // project's context. Manual rather than `plan` mode: that one may put the
+  // plan in a file of its own and answer with a pointer to it.
+  planArgs: (o, prompt) => [
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence",
     ...(o.additionalDirectories ?? []).flatMap((dir) => ["--add-dir", dir]),
     ...(o.policy.model ? ["--model", o.policy.model] : []),
     ...claudePermissionArgs(o.policy),

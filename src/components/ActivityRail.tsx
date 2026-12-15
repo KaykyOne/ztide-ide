@@ -1,6 +1,7 @@
 import { memo } from "react";
 import {
   AgentsIcon,
+  DevBrainIcon,
   FilesIcon,
   GitBranchIcon,
   GlobeIcon,
@@ -16,6 +17,7 @@ import {
 } from "./icons";
 import {
   PixelAgentsIcon,
+  PixelDevBrainIcon,
   PixelFilesIcon,
   PixelGitIcon,
   PixelIntegrationsIcon,
@@ -112,6 +114,12 @@ const RAIL_GROUPS: { id: string; name: string; tabs: RailTab[] }[] = [
         Icon: AgentsIcon,
         Pixel: PixelAgentsIcon,
         title: "Agents — every live session, by project",
+      },
+      {
+        key: "devbrain",
+        Icon: DevBrainIcon,
+        Pixel: PixelDevBrainIcon,
+        title: "DevBrain — tarefas, skills e notas do projeto",
       },
       {
         key: "tasks",

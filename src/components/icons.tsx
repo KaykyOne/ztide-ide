@@ -194,6 +194,20 @@ export function ProjectsIcon({ size = 18, className }: IconProps) {
   );
 }
 
+/** DevBrain: one centre, the things that hang off it. */
+export function DevBrainIcon({ size = 18, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M9.7 9.7L6.6 6.6M14.3 9.7l3.1-3.1M9.7 14.3l-3.1 3.1M14.3 14.3l3.1 3.1" />
+      <circle cx="5.2" cy="5.2" r="1.9" />
+      <circle cx="18.8" cy="5.2" r="1.9" />
+      <circle cx="5.2" cy="18.8" r="1.9" />
+      <circle cx="18.8" cy="18.8" r="1.9" />
+    </svg>
+  );
+}
+
 /** Scratchpad: a pencil — jotting, not documentation.
  *
  *  It has to survive sitting one row above Research (a page with a magnifier)
@@ -368,6 +382,27 @@ export function MinimizeIcon({ size = 14, className }: IconProps) {
   return (
     <svg {...svgProps(size, className)}>
       <path d="M5 18h14" />
+    </svg>
+  );
+}
+
+/** Two stacked boxes with a minus: VS Code's "Collapse Folders in Explorer". */
+export function CollapseAllIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M8 4h11a1 1 0 0 1 1 1v11" />
+      <rect x="4" y="8" width="12" height="12" rx="1" />
+      <path d="M7.5 14h5" />
+    </svg>
+  );
+}
+
+/** A box split down the middle: split the terminal side by side. */
+export function SplitSideIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <rect x="4" y="5" width="16" height="14" rx="1.5" />
+      <path d="M12 5v14" />
     </svg>
   );
 }

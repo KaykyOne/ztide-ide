@@ -24,6 +24,7 @@ mod context;
 mod crash;
 #[cfg(unix)]
 mod ctx_socket;
+mod devbrain;
 mod devicehub;
 mod devicehub_mjpeg;
 mod devicehub_proxy;
@@ -41,6 +42,7 @@ mod fsx;
 mod gates;
 mod gates_commands;
 mod git;
+mod git_accounts;
 mod governor;
 mod instructions;
 mod ledger;
@@ -49,6 +51,7 @@ mod lsp;
 mod maintenance;
 mod mcp;
 mod mcp_client;
+mod menu_keys;
 mod mesh;
 mod notes;
 mod notify;
@@ -86,6 +89,7 @@ mod webview_keys;
 mod winproc;
 mod workflow;
 
+#[cfg(not(target_os = "linux"))]
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Emitter, Manager};
 
@@ -121,6 +125,7 @@ pub(crate) const MENU_SHORTCUT_IDS: &[&str] = &[
 
 /// Custom menu: keeps Edit (clipboard in WKWebView needs it) but replaces the
 /// default Cmd+W "Close Window" with tab-scoped shortcuts the frontend handles.
+#[cfg(not(target_os = "linux"))]
 fn build_menu(app: &tauri::AppHandle, profile: &str) -> tauri::Result<Menu<tauri::Wry>> {
     let accel = |id: &str| shortcuts::accel(id, profile);
     let app_menu = Submenu::with_items(
@@ -385,8 +390,17 @@ fn set_shortcut_profile(app: tauri::AppHandle, profile: String) -> Result<(), St
     if !shortcuts::has_profile(&profile) {
         return Err(format!("unknown shortcut profile: {profile}"));
     }
-    let menu = build_menu(&app, &profile).map_err(|e| e.to_string())?;
-    app.set_menu(menu).map_err(|e| e.to_string())?;
+    // Linux has no menu bar; its chords are matched on the window instead.
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+        menu_keys::set_profile(&profile);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let menu = build_menu(&app, &profile).map_err(|e| e.to_string())?;
+        app.set_menu(menu).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -720,8 +734,12 @@ pub fn run() {
             selftest::start(app.handle());
             // The System One download starts when the frontend reports the setting is on.
             system_one::start_idle_watch(app.handle().clone());
-            let menu = build_menu(app.handle(), "canopy")?;
-            app.set_menu(menu)?;
+            #[cfg(target_os = "linux")]
+            for w in app.webview_windows().values() {
+                menu_keys::attach(w);
+            }
+            #[cfg(not(target_os = "linux"))]
+            app.set_menu(build_menu(app.handle(), "canopy")?)?;
             app.on_menu_event(|app, event| {
                 let _ = app.emit("menu", event.id().0.clone());
             });
@@ -731,6 +749,13 @@ pub fn run() {
             js_log,
             set_shortcut_profile,
             change::store_changes,
+            devbrain::devbrain_status,
+            devbrain::devbrain_connect,
+            devbrain::devbrain_disconnect,
+            devbrain::devbrain_tasks,
+            devbrain::devbrain_read,
+            devbrain::devbrain_attachment,
+            devbrain::devbrain_codex_models,
             crash::crash_issue_draft,
             crash::file_crash_issue,
             cli::cli_take_pending_open,
@@ -926,6 +951,7 @@ pub fn run() {
             fsx::fs_read_file,
             fsx::fs_read_preview,
             fsx::fs_write_file,
+            fsx::fs_write_bytes,
             fsx::fs_write_file_confined,
             fsx::fs_stat,
             fsx::fs_set_link_grants,
@@ -971,6 +997,14 @@ pub fn run() {
             sync::git_sync_abort,
             sync::git_pr_merge_probe,
             git::git_clone,
+            git_accounts::git_accounts_list,
+            git_accounts::git_accounts_save,
+            git_accounts::git_ssh_keys,
+            git_accounts::git_ssh_public_key,
+            git_accounts::git_ssh_keygen,
+            git_accounts::git_ssh_config_hosts,
+            git_accounts::git_account_apply,
+            git_accounts::git_account_test,
             git::git_diff,
             git::git_log,
             git::git_commit_detail,

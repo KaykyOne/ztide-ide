@@ -48,6 +48,7 @@ const SIDE_TABS: readonly SideTab[] = [
   "tasks",
   "research",
   "agents",
+  "devbrain",
   "tools",
   "outcomes",
 ];
