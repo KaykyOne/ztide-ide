@@ -1244,15 +1244,12 @@ body,
 @keyframes tab-status-sharp {
   0% {
     transform: scale(1);
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 65%, transparent);
   }
   45% {
     transform: scale(1.25);
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--warn) 0%, transparent);
   }
   100% {
     transform: scale(1);
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 0%, transparent);
   }
 }
 
@@ -8782,11 +8779,9 @@ body.dragging-tab * {
   0%,
   100% {
     opacity: 1;
-    box-shadow: 0 0 0 0 rgba(158, 206, 106, 0.45);
   }
   50% {
     opacity: 0.55;
-    box-shadow: 0 0 0 3px rgba(158, 206, 106, 0);
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -479,7 +479,7 @@ fn ignored_watch_path(path: &str) -> bool {
     let normalized = path.replace('\\', "/");
     normalized
         .split('/')
-        .any(|component| component == "node_modules" || component == ".git")
+        .any(|component| matches!(component, "node_modules" | ".git" | "target" | "dist"))
 }
 
 /// Merge a native callback into the root's single bounded pending batch. Only
@@ -727,7 +727,7 @@ pub async fn workspace_add(
                 .collect();
             let paths: Vec<String> = touched
                 .iter()
-                // node_modules / .git churn would flood the UI
+                // Dependency, build and .git churn would flood the UI.
                 .filter(|p| !ignored_watch_path(p))
                 .cloned()
                 .collect();
@@ -2484,6 +2484,9 @@ mod tests {
         assert!(ignored_watch_path(r"C:\w\repo\node_modules"));
         assert!(ignored_watch_path(r"C:\w\repo\.git\objects\ab\cd"));
         assert!(ignored_watch_path(r"C:\w\repo\.git"));
+        assert!(ignored_watch_path("/w/repo/src-tauri/target/debug/build.log"));
+        assert!(ignored_watch_path(r"C:\w\repo\dist\assets\index.js"));
+        assert!(!ignored_watch_path("/w/repo/src/targeting.rs"));
         assert!(!ignored_watch_path(r"C:\w\repo\src\main.rs"));
 
         for p in [
