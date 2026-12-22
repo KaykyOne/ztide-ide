@@ -682,6 +682,8 @@ export interface AgentAction {
   /** spawn_agent: the child is a one-shot task — micro-task harness, pane
    *  closes itself on canopy_job_done. */
   autoClose?: boolean;
+  /** spawn_agent: open the caller's rival, visible beside it (rivalReview.ts). */
+  rival?: boolean;
   /** job_done / task_named: what the agent calls this run. Straight from the
    *  model and clamped where it is read (taskIdentity.ts) — nothing here has
    *  been checked for length, for being one glyph, or for being a string. */

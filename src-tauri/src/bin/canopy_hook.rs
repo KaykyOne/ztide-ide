@@ -4438,6 +4438,7 @@ const COMPANION_BLIND_TOOLS: &[&str] = &[
     "canopy_project",
     "canopy_component_files",
     "canopy_spawn_agent",
+    "canopy_call_rival",
 ];
 
 /// Shared tools that change something the user would have to undo.
@@ -5398,6 +5399,13 @@ fn agent_spawn_tool_defs() -> Vec<serde_json::Value> {
             "direction": { "type": "string", "enum": ["left", "right", "top", "bottom"], "description": "Which side of your terminal the child's pane opens on (default right)" },
             "autoClose": { "type": "boolean", "description": "One-shot: the child reports via canopy_job_done and its pane closes itself when done (default false)" }
         }, "required": ["brief"], "additionalProperties": false }
+    }), serde_json::json!({
+        "name": "canopy_call_rival",
+        "description": "Open the rival agent in a visible chat beside yours to review your work: Claude calls Codex, Codex calls Claude; ztide picks which. Call it when the user asks for a review or for the rival, and on your own once you finish implementing a task the user gave you (not for questions or trivial edits). The rival has no memory of this chat, so `request` must be complete. It answers into your terminal: do not wait or poll, end your turn. When the answer arrives, show it to the user and change nothing until they decide. For another round, or to discuss, message the same chat with canopy_message_agent instead of calling this again. If the call says the rival has no quota, tell the user exactly that and stop.",
+        "inputSchema": { "type": "object", "properties": {
+            "request": { "type": "string", "description": "The user's task word for word, what was agreed and left out, what you did, the files changed, the branch and base commit to diff against, the checks you ran and any doubts" },
+            "title": { "type": "string", "description": "Short name for the rival's chat, e.g. \"Review: task 42\"" }
+        }, "required": ["request"], "additionalProperties": false }
     })]
 }
 
@@ -5529,6 +5537,10 @@ fn describe_action(name: &str, args: &serde_json::Value) -> (String, Option<Stri
         ),
         "canopy_stop_server" => ("Stop a server".into(), arg("ptyId")),
         "canopy_restart_server" => ("Restart a server".into(), arg("ptyId")),
+        "canopy_call_rival" => (
+            "Open the rival agent to review".into(),
+            arg("request").map(|request| request.chars().take(240).collect()),
+        ),
         "canopy_spawn_agent" => (
             "Start a child coding agent".into(),
             arg("brief").map(|brief| brief.chars().take(240).collect()),
@@ -5795,6 +5807,28 @@ fn call_tool(name: &str, args: &serde_json::Value) -> Result<ToolOutput, String>
                         "provider": args.get("provider").and_then(|value| value.as_str()),
                         "direction": args.get("direction").and_then(|value| value.as_str()),
                         "autoClose": args.get("autoClose").and_then(|value| value.as_bool()),
+                    })
+                    .to_string(),
+                ),
+                std::time::Duration::from_secs(80),
+            ))
+        }
+        "canopy_call_rival" => {
+            let request = args
+                .get("request")
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.trim().is_empty())
+                .ok_or("missing required argument: request")?;
+            text(ctx_request_with_timeout(
+                "POST",
+                "/ctx/action",
+                Some(
+                    serde_json::json!({
+                        "kind": "spawn_agent",
+                        "rival": true,
+                        "cwd": cwd(),
+                        "text": request,
+                        "title": args.get("title").and_then(|value| value.as_str()).unwrap_or("Review"),
                     })
                     .to_string(),
                 ),

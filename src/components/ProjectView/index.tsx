@@ -212,6 +212,7 @@ import {
   spawnedAgentTakesFocus,
   type AgentSpawnPlacement,
 } from "../../agentSpawn";
+import { assertRivalAnswers, rivalOf } from "../../rivalReview";
 import {
   parseCliModels,
   resolveSpawnTarget,
@@ -3875,8 +3876,14 @@ const ProjectViewBody = memo(function ProjectViewBody({
       ) {
         throw new Error("ztide received an incomplete agent spawn request");
       }
-      const placement: AgentSpawnPlacement =
-        a.placement === "hidden"
+      const caller = tabsRef.current.find(
+        (tab): tab is TermSubTab => tab.type === "terminal" && tab.ptyId === a.parentPtyId,
+      );
+      const placement: AgentSpawnPlacement = a.rival
+        ? caller && !caller.dock
+          ? { mode: "split", relativeToPtyId: a.parentPtyId, direction: "right" }
+          : { mode: "tab" }
+        : a.placement === "hidden"
           ? { mode: "hidden", parentPtyId: a.parentPtyId }
           : a.placement === "split"
             ? {
@@ -3898,7 +3905,7 @@ const ProjectViewBody = memo(function ProjectViewBody({
       const installed = await getInstalledForLaunch();
       const hasBin = (bin: string) => Boolean(installed[bin]);
       const spawnReq = {
-        agent: a.agent,
+        agent: a.rival ? rivalOf(caller?.command) : a.agent,
         model: a.model,
         effort: a.effort,
         provider: a.provider,
@@ -3928,6 +3935,7 @@ const ProjectViewBody = memo(function ProjectViewBody({
       const launchOptions = target.options;
       const fleet = await gateManagedLaunch(cli, installed);
       if (!fleet.allowed) throw new Error("ztide's fleet gate refused this agent launch");
+      if (a.rival) await assertRivalAnswers(cli, fleet.env, a.route, fleet.route.plan);
       // autoClose = the micro-task contract, reused whole: the env below
       // exposes canopy_job_done to the child, and the protocol line tells it
       // to report and stop — after which the same teardown a Tasks run gets

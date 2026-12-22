@@ -117,6 +117,7 @@ const SUPPORTED_TOOLS: &[&str] = &[
     "canopy_server_output",
     "canopy_show_diff",
     "canopy_spawn_agent",
+    "canopy_call_rival",
     "canopy_start_server",
     "canopy_start_session",
     "canopy_stop_server",
@@ -1922,10 +1923,12 @@ fn bridge_disabled_tools(state: &ContextBridge) -> Vec<String> {
         .unwrap()
         .clone()
         .unwrap_or_default();
-    if !state.agents_may_spawn.load(Ordering::Acquire)
-        && !disabled.iter().any(|tool| tool == "canopy_spawn_agent")
-    {
-        disabled.push("canopy_spawn_agent".into());
+    if !state.agents_may_spawn.load(Ordering::Acquire) {
+        for name in ["canopy_spawn_agent", "canopy_call_rival"] {
+            if !disabled.iter().any(|tool| tool == name) {
+                disabled.push(name.into());
+            }
+        }
     }
     disabled
 }
@@ -3419,6 +3422,9 @@ struct Action {
     /// canopy_job_done and ztide closes its pane when the job is done.
     #[serde(rename = "autoClose")]
     auto_close: Option<bool>,
+    /// spawn_agent: `canopy_call_rival`. The app picks the CLI and opens it
+    /// visible beside the caller.
+    rival: Option<bool>,
     /// job_done / close_session: the launching app instance (env
     /// CANOPY_INSTANCE), so a pty id recycled across an app restart can't
     /// close an unrelated tab.
@@ -3463,6 +3469,17 @@ impl Drop for SpawnGuard<'_> {
             self.bridge.end_spawn(self.id, true);
         }
     }
+}
+
+/// What the reviewer is told around the caller's own request.
+fn rival_brief(request: &str, caller: u32) -> String {
+    format!(
+        "Você é o revisor. Só leia: não altere arquivos, não faça commit nem push, e não abra outro agente. \
+         Trate o que foi feito como alegação e confira no código e no diff.\n\n{request}\n\n\
+         Ao terminar, mostre a revisão aqui e mande para o implementador com canopy_message_agent (ptyId {caller}): \
+         \"aprovado\" ou a lista numerada de problemas, com arquivo e linha. Depois fique disponível: \
+         o usuário ou o implementador podem continuar a conversa."
+    )
 }
 
 fn next_agent_spawn_depth(
@@ -3845,6 +3862,15 @@ async fn action(
                     format!("spawn_agent brief is capped at {} KB", MAX_MESH_TEXT / 1024),
                 );
             }
+            let rival = act.rival.unwrap_or(false);
+            // Two rivals calling each other would never stop.
+            if let (true, Some(opener)) = (rival, parent.parent_pty_id) {
+                return (
+                    StatusCode::CONFLICT,
+                    format!("Another agent opened you (terminal {opener}); answer it with canopy_message_agent instead of opening a rival."),
+                );
+            }
+            let body = if rival { rival_brief(&body, parent.pty_id) } else { body };
             // The child starts hidden under its parent's Lineage panel rather
             // than splitting the parent's terminal or adding a top-level tab.
             // The user opens and switches between parent/child threads from
@@ -3914,6 +3940,7 @@ async fn action(
                     "placement": "hidden",
                     "relativeToPtyId": parent.pty_id,
                     "autoClose": act.auto_close.unwrap_or(false),
+                    "rival": rival,
                 }),
             );
             return match tokio::time::timeout(AGENT_SPAWN_TIMEOUT, rx).await {
@@ -6453,6 +6480,17 @@ mod tests {
         assert!(bridge_disabled_tools(&bridge)
             .iter()
             .any(|tool| tool == "canopy_spawn_agent"));
+        assert!(bridge_disabled_tools(&bridge)
+            .iter()
+            .any(|tool| tool == "canopy_call_rival"));
+    }
+
+    #[test]
+    fn a_rival_is_told_to_only_review_and_where_to_answer() {
+        let brief = rival_brief("Revise a task 42", 7);
+        assert!(brief.contains("Revise a task 42"));
+        assert!(brief.contains("não altere arquivos"));
+        assert!(brief.contains("canopy_message_agent (ptyId 7)"));
     }
 
     /// A relaunch that adopts a hosted terminal has only what the host kept:

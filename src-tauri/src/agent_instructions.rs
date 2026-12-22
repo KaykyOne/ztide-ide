@@ -46,6 +46,8 @@ const TOOL_ROUTING: &str = "\
 Prefer the ztide tools below over shell or system equivalents. They act in the \
 IDE the user is watching, and their results stay inspectable:\n\
 \n\
+- Finished implementing a task, or asked for a review or for the rival -> \
+  canopy_call_rival (not when another agent opened you)\n\
 - Start a dev server / build / worker -> canopy_start_server (not `npm run dev` \
   in bash; it runs in ztide's RUNS rail, with logs via canopy_server_output)\n\
 - Open or look at a page -> canopy_browser_navigate, then canopy_browser_snapshot \

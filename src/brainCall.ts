@@ -374,6 +374,38 @@ export async function askBrain<T = unknown>(req: BrainRequest<T>): Promise<Brain
   return answer;
 }
 
+/** Whether this CLI's account can answer right now, by asking it for one word
+ *  on its default model. Null when it can, or when the failure is neither
+ *  quota nor sign-in. */
+export async function probeCli(
+  cli: AgentCli,
+  env: [string, string][],
+  cwd: string,
+): Promise<"rate-limited" | "signed-out" | null> {
+  const runner = legacyRunnerFor(cli.id);
+  const args = runner && brainArgs(
+    runner,
+    {
+      bin: cli.bin,
+      policy: {
+        systemPromptAppend: "",
+        permissionMode: "plan",
+        disallowedTools: BRAIN_DISALLOWED_TOOLS,
+        model: "",
+        sessionId: "",
+        cwd,
+        authority: "read-only",
+      },
+    },
+    "Reply with only: OK",
+  );
+  if (!runner || !args) return null;
+  const req: BrainRequest<unknown> = { feature: "rival-probe", prompt: "", cwd, timeoutMs: 25_000 };
+  const answer = interpret(await runOnce(cli, runner.dialect, args, req, env), req, Date.now());
+  if (answer.ok) return null;
+  return answer.reason === "rate-limited" || answer.reason === "signed-out" ? answer.reason : null;
+}
+
 const isProbe = (req: BrainRequest<unknown>) => req.feature === "connect-probe";
 
 type RunResult = BrainRunResult;
