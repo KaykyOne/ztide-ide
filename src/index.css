@@ -5654,7 +5654,6 @@ body.dragging-tab * {
 }
 
 .tab-doc {
-  font-size: 11px;
   opacity: 0.85;
 }
 
@@ -5683,6 +5682,22 @@ body.dragging-tab * {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--on-accent);
+/* As in VS Code: the name keeps its room (the strip scrolls instead), and the
+   close button shows on the tab in front or under the pointer. */
+.tabs-harbor .tab {
+  max-width: 280px;
+}
+
+.tab-file-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+
+.tabs-harbor .tab:not(.tab-active, :hover, :focus-within) .tab-close {
+  opacity: 0;
+}
+
   background: var(--accent);
   border-radius: var(--r-xs);
   corner-shape: squircle;
@@ -28696,26 +28711,6 @@ body.term-panel-resizing .term-host {
 /* O cartão de agente acoplado vai até o topo do painel de terminal, não por cima dele. */
 .project-content[data-term-panel] .agent-card--docked {
   bottom: var(--panel-h);
-}
-
-/* Faixa de abas no modo "ajustar" (setting tabsScroll = false): as abas
-   encolhem para caber na largura em vez de rolar de lado. Cada aba tem no
-   máximo 200px (o .tab base) e no mínimo o bastante para ícone + começo do
-   nome; o título corta com reticências. */
-.tabs-fit {
-  scroll-snap-type: none;
-}
-.tabs-fit .tab-group {
-  flex: 0 1 auto;
-  min-width: 0;
-  scroll-snap-align: none;
-}
-.tabs-fit .tab {
-  flex: 0 1 auto;
-  min-width: 56px;
-}
-.tabs-fit .tab-title {
-  flex: 0 1 auto;
 }
 
 /* Linhas que um agente (ou outro programa) acabou de mudar no disco. */

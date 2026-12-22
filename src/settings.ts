@@ -242,9 +242,6 @@ export interface Settings {
   /** Onde um shell novo abre: no painel de baixo (Ctrl+J, como no VS Code) ou
    *  como aba na área de edição. Agentes e comandos sempre abrem em aba. */
   terminalLocation: "panel" | "editor";
-  /** Faixa de abas: false encolhe as abas para caber (sem scroll lateral),
-   *  true mantém a largura delas e rola de lado. */
-  tabsScroll: boolean;
   /** Auto save dos arquivos abertos no editor. */
   autoSave: "off" | "afterDelay" | "onFocusChange";
   /** Espera depois da última tecla, no modo afterDelay. */
@@ -717,7 +714,6 @@ export const DEFAULTS: Settings = {
   scrollback: 5_000,
   sessionNameTheme: "canopy",
   terminalLocation: "panel",
-  tabsScroll: false,
   autoSave: "afterDelay",
   autoSaveDelayMs: 1000,
   keymapProfile: "canopy",
@@ -941,7 +937,6 @@ export function getSettings(): Settings {
     if (value.terminalEngine !== "xterm") value.terminalEngine = "ghostty";
     if (value.terminalLocation !== "panel" && value.terminalLocation !== "editor")
       value.terminalLocation = DEFAULTS.terminalLocation;
-    if (typeof value.tabsScroll !== "boolean") value.tabsScroll = DEFAULTS.tabsScroll;
     if (!["off", "afterDelay", "onFocusChange"].includes(value.autoSave))
       value.autoSave = DEFAULTS.autoSave;
     if (!Number.isFinite(value.autoSaveDelayMs) || value.autoSaveDelayMs < 200)

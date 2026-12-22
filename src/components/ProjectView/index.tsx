@@ -250,24 +250,17 @@ import {
 } from "../../workflowAgents";
 import {
   AgentIcon,
-  AgentsIcon,
   CheckIcon,
   ChevronIcon,
   FailIcon,
-  FilesIcon,
-  GitBranchIcon,
-  GlobeIcon,
-  IssueIcon,
   LiveDot,
   PlayIcon,
-  PullRequestIcon,
   RestartIcon,
   SettingsIcon,
   CollapseAllIcon,
   SplitSideIcon,
   TrashIcon,
   StopIcon,
-  TeamIcon,
   TerminalIcon,
 } from "../icons";
 import type { AgentEventEntry, Notify, OpenFile } from "../../types";
@@ -773,18 +766,6 @@ export type {
   DeviceSubTab,
   RailChip,
   StripGroup,
-};
-
-/** A document stack wears its kind's icon where a status stack wears a dot —
- *  the same icon its tabs carry, so a folded stack still says what is in it. */
-const DOC_STACK_ICONS: Record<string, ReactNode> = {
-  workspaces: <AgentsIcon size={11} />,
-  files: <FilesIcon size={11} />,
-  browser: <GlobeIcon size={11} />,
-  tasks: <IssueIcon size={11} />,
-  reviews: <PullRequestIcon size={11} />,
-  history: <GitBranchIcon size={11} />,
-  team: <TeamIcon size={11} />,
 };
 
 const decoder = new TextDecoder();
@@ -10907,7 +10888,8 @@ const ProjectViewBody = memo(function ProjectViewBody({
     });
     return [
       ...(pinnedTabs.length > 0 ? [run("pinned", null, null, null, pinnedTabs)] : []),
-      ...(grouped
+      // One agent has nothing to be grouped with: its own dot says its state.
+      ...(grouped && unpinnedAgentTabs.length > 1
         ? [
             // Always this order, whatever is in them: needs you, working,
             // idle. Read off STATUS_ORDER rather than spelled out here, so
@@ -10919,11 +10901,13 @@ const ProjectViewBody = memo(function ProjectViewBody({
           ]
         : [run("all", null, null, null, unpinnedAgentTabs)]),
       ...DOC_STACKS.map((d) =>
+        // No chip: each tab's own icon already says what kind it is, and the
+        // chip took the room the names need.
         run(
           d.key,
-          d.label,
           null,
-          DOC_STACK_ICONS[d.key],
+          null,
+          null,
           refTabs.filter((t) => !isPinnedTab(t) && docStackFor(t.type) === d.key),
         ),
       ),
@@ -16005,7 +15989,6 @@ const ProjectViewBody = memo(function ProjectViewBody({
             changeBadge={changeCount}
             serversBadge={serversRunning}
             prsBadge={prsBadge}
-            tasksBadge={runningMicro.length}
             pendingCount={pending.length}
             urgentCount={urgentCount}
             onSelectTab={selectSideTab}

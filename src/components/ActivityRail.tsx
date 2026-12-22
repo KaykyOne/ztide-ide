@@ -4,29 +4,19 @@ import {
   DevBrainIcon,
   FilesIcon,
   GitBranchIcon,
-  GlobeIcon,
-  IssueIcon,
-  NoteIcon,
   PlugIcon,
   ProjectsIcon,
   PullRequestIcon,
-  ResearchIcon,
   SettingsIcon,
   SidebarIcon,
-  TasksIcon,
 } from "./icons";
 import {
   PixelAgentsIcon,
   PixelDevBrainIcon,
   PixelFilesIcon,
   PixelGitIcon,
-  PixelIntegrationsIcon,
-  PixelIssuesIcon,
-  PixelNotesIcon,
-  PixelResearchIcon,
   PixelReviewsIcon,
   PixelSettingsIcon,
-  PixelTasksIcon,
   PixelToolsIcon,
   usePixelSkin,
 } from "./pixelIcons";
@@ -59,6 +49,9 @@ interface RailTab {
  *  boundary padding — whitespace with no rule in it and no run of icons on
  *  either side to explain it. Both answer "what is in this project", which is
  *  a real enough pairing to sit under one boundary. */
+// Integrations, Issues, Tasks, Scratchpad and Research have no button here on
+// purpose: rarely used. Their notes, research and tickets are still found from
+// the command palette, and links still open their panels.
 const RAIL_GROUPS: { id: string; name: string; tabs: RailTab[] }[] = [
   {
     id: "project",
@@ -69,12 +62,6 @@ const RAIL_GROUPS: { id: string; name: string; tabs: RailTab[] }[] = [
         Icon: FilesIcon,
         Pixel: PixelFilesIcon,
         title: "Components, files & servers",
-      },
-      {
-        key: "integrations",
-        Icon: GlobeIcon,
-        Pixel: PixelIntegrationsIcon,
-        title: "Integrations — local services, linked accounts and deployments",
       },
     ],
   },
@@ -93,12 +80,6 @@ const RAIL_GROUPS: { id: string; name: string; tabs: RailTab[] }[] = [
         Icon: PullRequestIcon,
         Pixel: PixelReviewsIcon,
         title: "Pull requests — every open project, one list",
-      },
-      {
-        key: "trackers",
-        Icon: IssueIcon,
-        Pixel: PixelIssuesIcon,
-        title: "Issues — GitHub, Linear, …",
       },
     ],
   },
@@ -120,30 +101,6 @@ const RAIL_GROUPS: { id: string; name: string; tabs: RailTab[] }[] = [
         Icon: DevBrainIcon,
         Pixel: PixelDevBrainIcon,
         title: "DevBrain — tarefas, skills e notas do projeto",
-      },
-      {
-        key: "tasks",
-        Icon: TasksIcon,
-        Pixel: PixelTasksIcon,
-        title: "Tasks — one-shot agent jobs",
-      },
-      // Beside Tasks and Research rather than up with Files, because those
-      // three are one progression: a thought, the thing you found out about
-      // it, the job that does it. A scratchpad filed under "Project" would
-      // read as documentation, which is the one thing it must not become.
-      {
-        key: "notes",
-        Icon: NoteIcon,
-        Pixel: PixelNotesIcon,
-        title: "Scratchpad — thoughts, ideas and to-dos you'll pick up later",
-      },
-      // With the agents rather than with the issues: research is what agents
-      // produce, and its list is a worklist of theirs, not a queue of yours.
-      {
-        key: "research",
-        Icon: ResearchIcon,
-        Pixel: PixelResearchIcon,
-        title: "Research — what's been investigated, and what shipped from it",
       },
     ],
   },
@@ -178,7 +135,6 @@ interface ActivityRailProps {
   serversBadge: number;
   /** PRs waiting on this user, across every open project. */
   prsBadge: number;
-  tasksBadge: number;
   pendingCount: number;
   urgentCount: number;
   onSelectTab: (tab: SideTab) => void;
@@ -204,7 +160,6 @@ function ActivityRailImpl({
   changeBadge,
   serversBadge,
   prsBadge,
-  tasksBadge,
   pendingCount,
   urgentCount,
   onSelectTab,
@@ -258,9 +213,6 @@ function ActivityRailImpl({
         <span className="rail-badge rail-badge-urgent">
           {Math.min(prsBadge, 99)}
         </span>
-      )}
-      {t.key === "tasks" && tasksBadge > 0 && (
-        <span className="rail-badge">{Math.min(tasksBadge, 99)}</span>
       )}
       {t.key === "agents" && pendingCount > 0 && (
         <span
