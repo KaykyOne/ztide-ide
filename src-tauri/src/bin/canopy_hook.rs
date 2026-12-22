@@ -4439,6 +4439,7 @@ const COMPANION_BLIND_TOOLS: &[&str] = &[
     "canopy_component_files",
     "canopy_spawn_agent",
     "canopy_call_rival",
+    "canopy_answer_rival",
 ];
 
 /// Shared tools that change something the user would have to undo.
@@ -5401,11 +5402,18 @@ fn agent_spawn_tool_defs() -> Vec<serde_json::Value> {
         }, "required": ["brief"], "additionalProperties": false }
     }), serde_json::json!({
         "name": "canopy_call_rival",
-        "description": "Open the rival agent in a visible chat beside yours to review your work: Claude calls Codex, Codex calls Claude; ztide picks which. This is what the user means by a review (\"review\", \"revisa\", \"QA\"): call it directly instead of your built-in review skill, /code-review or subagents, unless the user names one of those. Also call it on your own once you finish implementing a task the user gave you (not for questions or trivial edits). The rival has no memory of this chat, so `request` must be complete. It answers into your terminal: do not wait or poll, end your turn. When the answer arrives, show it to the user and change nothing until they decide. For another round, or to discuss, message the same chat with canopy_message_agent instead of calling this again. If the call says the rival has no quota, tell the user exactly that and stop.",
+        "description": "Open the rival agent in a visible chat beside yours to review your work: Claude calls Codex, Codex calls Claude; ztide picks which. This is what the user means by a review (\"review\", \"revisa\", \"QA\"): call it directly instead of your built-in review skill, /code-review or subagents, unless the user names one of those. Also call it on your own once you finish implementing a task the user gave you (not for questions or trivial edits). The rival has no memory of this chat, so `request` must be complete. It answers into your terminal: do not wait or poll, end your turn. When the answer arrives, show it to the user and change nothing until they decide. For another round, or to discuss, message the same chat with canopy_answer_rival instead of calling this again. If the call says the rival has no quota, tell the user exactly that and stop.",
         "inputSchema": { "type": "object", "properties": {
             "request": { "type": "string", "description": "The user's task word for word, what was agreed and left out, what you did, the files changed, the branch and base commit to diff against, the checks you ran and any doubts" },
             "title": { "type": "string", "description": "Short name for the rival's chat, e.g. \"Review: task 42\"" }
         }, "required": ["request"], "additionalProperties": false }
+    }), serde_json::json!({
+        "name": "canopy_answer_rival",
+        "description": "Send a message to the other half of a review: the chat that opened you, or the rival chat you opened with canopy_call_rival. It reaches no other terminal. Use it, not canopy_message_agent, to deliver a review, ask for another round or discuss a point.",
+        "inputSchema": { "type": "object", "properties": {
+            "text": { "type": "string", "description": "The full message. Line breaks become spaces, so number the points" },
+            "ptyId": { "type": "integer", "description": "Only when you opened more than one chat: which one" }
+        }, "required": ["text"], "additionalProperties": false }
     })]
 }
 
@@ -5537,6 +5545,10 @@ fn describe_action(name: &str, args: &serde_json::Value) -> (String, Option<Stri
         ),
         "canopy_stop_server" => ("Stop a server".into(), arg("ptyId")),
         "canopy_restart_server" => ("Restart a server".into(), arg("ptyId")),
+        "canopy_answer_rival" => (
+            "Answer the other chat of this review".into(),
+            arg("text").map(|t| t.chars().take(160).collect()),
+        ),
         "canopy_call_rival" => (
             "Open the rival agent to review".into(),
             arg("request").map(|request| request.chars().take(240).collect()),
@@ -5812,6 +5824,20 @@ fn call_tool(name: &str, args: &serde_json::Value) -> Result<ToolOutput, String>
                 ),
                 std::time::Duration::from_secs(80),
             ))
+        }
+        "canopy_answer_rival" => {
+            let body = args
+                .get("text")
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.trim().is_empty())
+                .ok_or("missing required argument: text")?;
+            text(ctx_post(serde_json::json!({
+                "kind": "message_agent",
+                "rival": true,
+                "cwd": cwd(),
+                "ptyId": args.get("ptyId").and_then(|value| value.as_u64()),
+                "text": body,
+            })))
         }
         "canopy_call_rival" => {
             let request = args
@@ -8510,6 +8536,14 @@ mod tests {
             detail.as_deref(),
             Some("Own the parser tests and report back")
         );
+    }
+
+    /// Codex sends a destructive tool to approval, where a review got stuck.
+    #[test]
+    fn the_rival_answer_needs_no_approval_and_the_open_message_still_does() {
+        assert!(!DESTRUCTIVE_TOOLS.contains(&"canopy_answer_rival"));
+        assert!(!READ_ONLY_TOOLS.contains(&"canopy_answer_rival"));
+        assert!(DESTRUCTIVE_TOOLS.contains(&"canopy_message_agent"));
     }
 
     #[test]

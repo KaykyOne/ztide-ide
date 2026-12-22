@@ -106,6 +106,7 @@ export const PER_PROJECT_TOOLS: string[] = [
   "canopy_component_files",
   "canopy_spawn_agent",
   "canopy_call_rival",
+  "canopy_answer_rival",
 ];
 
 /** Shared tools that change something the user would have to undo.

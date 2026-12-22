@@ -118,6 +118,7 @@ const SUPPORTED_TOOLS: &[&str] = &[
     "canopy_show_diff",
     "canopy_spawn_agent",
     "canopy_call_rival",
+    "canopy_answer_rival",
     "canopy_start_server",
     "canopy_start_session",
     "canopy_stop_server",
@@ -3423,7 +3424,8 @@ struct Action {
     #[serde(rename = "autoClose")]
     auto_close: Option<bool>,
     /// spawn_agent: `canopy_call_rival`. The app picks the CLI and opens it
-    /// visible beside the caller.
+    /// visible beside the caller. message_agent: `canopy_answer_rival`, where
+    /// the bridge, not the caller, says who may be reached.
     rival: Option<bool>,
     /// job_done / close_session: the launching app instance (env
     /// CANOPY_INSTANCE), so a pty id recycled across an app restart can't
@@ -3476,10 +3478,27 @@ fn rival_brief(request: &str, caller: u32) -> String {
     format!(
         "Você é o revisor. Só leia: não altere arquivos, não faça commit nem push, e não abra outro agente. \
          Trate o que foi feito como alegação e confira no código e no diff.\n\n{request}\n\n\
-         Ao terminar, mostre a revisão aqui e mande para o implementador com canopy_message_agent (ptyId {caller}): \
+         Ao terminar, mostre a revisão aqui e mande para o implementador (terminal {caller}) com canopy_answer_rival: \
          \"aprovado\" ou a lista numerada de problemas, com arquivo e linha. Depois fique disponível: \
          o usuário ou o implementador podem continuar a conversa."
     )
+}
+
+/// Who `canopy_answer_rival` reaches: whoever opened this chat, or a chat this
+/// one opened. Never another terminal, which is what lets it go without the
+/// approval `canopy_message_agent` needs.
+fn rival_terminal(opener: Option<u32>, children: &[u32], wanted: Option<u32>) -> Result<u32, String> {
+    let reachable: Vec<u32> = opener.into_iter().chain(children.iter().copied()).collect();
+    match (wanted, opener, children) {
+        (Some(id), _, _) if reachable.contains(&id) => Ok(id),
+        (Some(id), _, _) => Err(format!(
+            "Terminal {id} did not open you and you did not open it; use canopy_message_agent."
+        )),
+        (None, Some(id), _) => Ok(id),
+        (None, None, [id]) => Ok(*id),
+        (None, None, []) => Err("No rival chat is open; open one with canopy_call_rival.".into()),
+        (None, None, _) => Err(format!("You opened several chats {children:?}; say which with ptyId.")),
+    }
 }
 
 fn next_agent_spawn_depth(
@@ -3867,7 +3886,7 @@ async fn action(
             if let (true, Some(opener)) = (rival, parent.parent_pty_id) {
                 return (
                     StatusCode::CONFLICT,
-                    format!("Another agent opened you (terminal {opener}); answer it with canopy_message_agent instead of opening a rival."),
+                    format!("Another agent opened you (terminal {opener}); answer it with canopy_answer_rival instead of opening a rival."),
                 );
             }
             let body = if rival { rival_brief(&body, parent.pty_id) } else { body };
@@ -4037,7 +4056,23 @@ async fn action(
                     "message_agent accepts either ptyId or name, not both".into(),
                 );
             }
-            let addressed_id = if let Some(id) = act.pty_id {
+            let addressed_id = if act.rival.unwrap_or(false) {
+                let Some(me) = who.agent() else {
+                    return (StatusCode::FORBIDDEN, "Only a ztide agent terminal has a rival.".into());
+                };
+                let children: Vec<u32> = snaps
+                    .agents
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .filter(|a| a.instance == me.instance && a.parent_pty_id == Some(me.pty_id))
+                    .map(|a| a.pty_id)
+                    .collect();
+                match rival_terminal(me.parent_pty_id, &children, act.pty_id) {
+                    Ok(id) => Some(id),
+                    Err(error) => return (StatusCode::BAD_REQUEST, error),
+                }
+            } else if let Some(id) = act.pty_id {
                 Some(id)
             } else if let Some(name) = act.name.as_deref() {
                 let caller_cwd = who
@@ -6490,7 +6525,17 @@ mod tests {
         let brief = rival_brief("Revise a task 42", 7);
         assert!(brief.contains("Revise a task 42"));
         assert!(brief.contains("não altere arquivos"));
-        assert!(brief.contains("canopy_message_agent (ptyId 7)"));
+        assert!(brief.contains("(terminal 7) com canopy_answer_rival"));
+    }
+
+    #[test]
+    fn a_rival_answer_only_reaches_its_own_pair() {
+        assert_eq!(rival_terminal(Some(7), &[], None), Ok(7));
+        assert_eq!(rival_terminal(None, &[9], None), Ok(9));
+        assert_eq!(rival_terminal(None, &[9, 12], Some(12)), Ok(12));
+        assert!(rival_terminal(None, &[9, 12], None).is_err());
+        assert!(rival_terminal(None, &[], None).is_err());
+        assert!(rival_terminal(Some(7), &[9], Some(3)).is_err());
     }
 
     /// A relaunch that adopts a hosted terminal has only what the host kept:

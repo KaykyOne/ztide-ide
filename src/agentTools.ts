@@ -124,6 +124,11 @@ export const AGENT_TOOL_GROUPS: AgentToolGroup[] = [
         note: "Claude opens Codex, or Codex opens Claude, beside it to review the work",
       },
       {
+        name: "canopy_answer_rival",
+        label: "Answer the rival",
+        note: "Talk only to the chat that opened this one, or the one it opened",
+      },
+      {
         name: "canopy_message_agent",
         label: "Message agent",
         note: "Type into another session, or into whoever raised a PR",
