@@ -551,6 +551,10 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     raise_file_descriptor_limit();
 
+    // Before anything is spawned: child processes inherit it.
+    #[cfg(target_os = "linux")]
+    crash::keep_code_in_core_dumps();
+
     // Start reading the adoption sealing key now, off this thread, so the launch
     // path finds it loaded (or keeps going without it) instead of waiting.
     #[cfg(unix)]

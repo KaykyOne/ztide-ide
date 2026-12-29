@@ -451,3 +451,51 @@ mod tests {
         assert_eq!(utc_stamp(1_709_164_800_000), "2024-02-29 00:00:00 UTC");
     }
 }
+
+/// Bit 2 of `/proc/<pid>/coredump_filter`: private file-backed pages, which is
+/// where the code of the app and of its libraries lives.
+#[cfg(target_os = "linux")]
+const DUMP_FILE_PRIVATE: u32 = 1 << 2;
+
+/// The filter with program code added, or None when it is already there or the
+/// text is not a filter.
+#[cfg(target_os = "linux")]
+fn filter_with_code(current: &str) -> Option<String> {
+    let now = u32::from_str_radix(current.trim().trim_start_matches("0x"), 16).ok()?;
+    let wanted = now | DUMP_FILE_PRIVATE;
+    (wanted != now).then(|| format!("0x{wanted:x}"))
+}
+
+/// Keep the program code as it was in memory in a system core dump. By default
+/// Linux leaves it out, assuming the file on disk says the same; when a valid
+/// instruction is refused, whether they differ is the whole question.
+///
+/// Child processes started after this inherit it, the WebKit ones included.
+/// Best effort: without it the app only loses detail in a dump.
+#[cfg(target_os = "linux")]
+pub fn keep_code_in_core_dumps() {
+    const FILTER: &str = "/proc/self/coredump_filter";
+    if let Some(next) = std::fs::read_to_string(FILTER).ok().and_then(|now| filter_with_code(&now)) {
+        let _ = std::fs::write(FILTER, next);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod core_dump_tests {
+    use super::*;
+
+    #[test]
+    fn adds_program_code_and_keeps_the_other_bits() {
+        assert_eq!(filter_with_code("00000033\n").as_deref(), Some("0x37"));
+        assert_eq!(filter_with_code("00000037\n"), None);
+        assert_eq!(filter_with_code("junk"), None);
+    }
+
+    #[test]
+    fn the_kernel_accepts_the_new_filter() {
+        keep_code_in_core_dumps();
+        let now = std::fs::read_to_string("/proc/self/coredump_filter").unwrap();
+        let bits = u32::from_str_radix(now.trim(), 16).unwrap();
+        assert_ne!(bits & DUMP_FILE_PRIVATE, 0);
+    }
+}
