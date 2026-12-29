@@ -682,6 +682,8 @@ export interface AgentAction {
   /** spawn_agent: the child is a one-shot task — micro-task harness, pane
    *  closes itself on canopy_job_done. */
   autoClose?: boolean;
+  /** spawn_agent: open the caller's rival, visible beside it (rivalReview.ts). */
+  rival?: boolean;
   /** job_done / task_named: what the agent calls this run. Straight from the
    *  model and clamped where it is read (taskIdentity.ts) — nothing here has
    *  been checked for length, for being one glyph, or for being a string. */
@@ -812,6 +814,8 @@ export interface AgentUiOp {
     | "pr_action"
     | "start_session"
     | "open_project"
+    | "edit_project"
+    | "organize_projects"
     | "confirm"
     // Mesh jobs, open to every agent: where a job can go, and sending one.
     | "mesh_targets"
@@ -876,6 +880,9 @@ export interface AgentUiOp {
   action?: string | null;
   detail?: string | null;
   timeoutMs?: number | null;
+  /** edit_project / organize_projects: the changes as the agent gave them.
+   *  Validated in companionProjects.ts. */
+  changes?: unknown;
   /** open_project: why the user's window just moved. */
   why?: string | null;
   /** start_session: the component to work in, the brief to hand the agent, what

@@ -91,6 +91,7 @@ const SUPPORTED_TOOLS: &[&str] = &[
     "canopy_device_tap",
     "canopy_device_type",
     "canopy_diagnostics",
+    "canopy_edit_project",
     "canopy_editor_state",
     "canopy_hover",
     "canopy_job_done",
@@ -104,6 +105,7 @@ const SUPPORTED_TOOLS: &[&str] = &[
     "canopy_open_file",
     "canopy_open_preview",
     "canopy_open_project",
+    "canopy_organize_projects",
     "canopy_pr_action",
     "canopy_pr_details",
     "canopy_project",
@@ -117,6 +119,8 @@ const SUPPORTED_TOOLS: &[&str] = &[
     "canopy_server_output",
     "canopy_show_diff",
     "canopy_spawn_agent",
+    "canopy_call_rival",
+    "canopy_answer_rival",
     "canopy_start_server",
     "canopy_start_session",
     "canopy_stop_server",
@@ -1922,10 +1926,12 @@ fn bridge_disabled_tools(state: &ContextBridge) -> Vec<String> {
         .unwrap()
         .clone()
         .unwrap_or_default();
-    if !state.agents_may_spawn.load(Ordering::Acquire)
-        && !disabled.iter().any(|tool| tool == "canopy_spawn_agent")
-    {
-        disabled.push("canopy_spawn_agent".into());
+    if !state.agents_may_spawn.load(Ordering::Acquire) {
+        for name in ["canopy_spawn_agent", "canopy_call_rival"] {
+            if !disabled.iter().any(|tool| tool == name) {
+                disabled.push(name.into());
+            }
+        }
     }
     disabled
 }
@@ -3419,6 +3425,10 @@ struct Action {
     /// canopy_job_done and ztide closes its pane when the job is done.
     #[serde(rename = "autoClose")]
     auto_close: Option<bool>,
+    /// spawn_agent: `canopy_call_rival`. The app picks the CLI and opens it
+    /// visible beside the caller. message_agent: `canopy_answer_rival`, where
+    /// the bridge, not the caller, says who may be reached.
+    rival: Option<bool>,
     /// job_done / close_session: the launching app instance (env
     /// CANOPY_INSTANCE), so a pty id recycled across an app restart can't
     /// close an unrelated tab.
@@ -3462,6 +3472,34 @@ impl Drop for SpawnGuard<'_> {
         if !self.settled {
             self.bridge.end_spawn(self.id, true);
         }
+    }
+}
+
+/// What the reviewer is told around the caller's own request.
+fn rival_brief(request: &str, caller: u32) -> String {
+    format!(
+        "Você é o revisor. Só leia: não altere arquivos, não faça commit nem push, e não abra outro agente. \
+         Trate o que foi feito como alegação e confira no código e no diff.\n\n{request}\n\n\
+         Ao terminar, mostre a revisão aqui e mande para o implementador (terminal {caller}) com canopy_answer_rival: \
+         \"aprovado\" ou a lista numerada de problemas, com arquivo e linha. Depois fique disponível: \
+         o usuário ou o implementador podem continuar a conversa."
+    )
+}
+
+/// Who `canopy_answer_rival` reaches: whoever opened this chat, or a chat this
+/// one opened. Never another terminal, which is what lets it go without the
+/// approval `canopy_message_agent` needs.
+fn rival_terminal(opener: Option<u32>, children: &[u32], wanted: Option<u32>) -> Result<u32, String> {
+    let reachable: Vec<u32> = opener.into_iter().chain(children.iter().copied()).collect();
+    match (wanted, opener, children) {
+        (Some(id), _, _) if reachable.contains(&id) => Ok(id),
+        (Some(id), _, _) => Err(format!(
+            "Terminal {id} did not open you and you did not open it; use canopy_message_agent."
+        )),
+        (None, Some(id), _) => Ok(id),
+        (None, None, [id]) => Ok(*id),
+        (None, None, []) => Err("No rival chat is open; open one with canopy_call_rival.".into()),
+        (None, None, _) => Err(format!("You opened several chats {children:?}; say which with ptyId.")),
     }
 }
 
@@ -3845,6 +3883,15 @@ async fn action(
                     format!("spawn_agent brief is capped at {} KB", MAX_MESH_TEXT / 1024),
                 );
             }
+            let rival = act.rival.unwrap_or(false);
+            // Two rivals calling each other would never stop.
+            if let (true, Some(opener)) = (rival, parent.parent_pty_id) {
+                return (
+                    StatusCode::CONFLICT,
+                    format!("Another agent opened you (terminal {opener}); answer it with canopy_answer_rival instead of opening a rival."),
+                );
+            }
+            let body = if rival { rival_brief(&body, parent.pty_id) } else { body };
             // The child starts hidden under its parent's Lineage panel rather
             // than splitting the parent's terminal or adding a top-level tab.
             // The user opens and switches between parent/child threads from
@@ -3914,6 +3961,7 @@ async fn action(
                     "placement": "hidden",
                     "relativeToPtyId": parent.pty_id,
                     "autoClose": act.auto_close.unwrap_or(false),
+                    "rival": rival,
                 }),
             );
             return match tokio::time::timeout(AGENT_SPAWN_TIMEOUT, rx).await {
@@ -4010,7 +4058,23 @@ async fn action(
                     "message_agent accepts either ptyId or name, not both".into(),
                 );
             }
-            let addressed_id = if let Some(id) = act.pty_id {
+            let addressed_id = if act.rival.unwrap_or(false) {
+                let Some(me) = who.agent() else {
+                    return (StatusCode::FORBIDDEN, "Only a ztide agent terminal has a rival.".into());
+                };
+                let children: Vec<u32> = snaps
+                    .agents
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .filter(|a| a.instance == me.instance && a.parent_pty_id == Some(me.pty_id))
+                    .map(|a| a.pty_id)
+                    .collect();
+                match rival_terminal(me.parent_pty_id, &children, act.pty_id) {
+                    Ok(id) => Some(id),
+                    Err(error) => return (StatusCode::BAD_REQUEST, error),
+                }
+            } else if let Some(id) = act.pty_id {
                 Some(id)
             } else if let Some(name) = act.name.as_deref() {
                 let caller_cwd = who
@@ -4930,6 +4994,9 @@ struct UiOp {
     /// in order to judge it.
     action: Option<String>,
     detail: Option<String>,
+    /// edit_project / organize_projects: checked by the UI, which knows the
+    /// projects (companionProjects.ts).
+    changes: Option<serde_json::Value>,
     /// open_project: one line the user sees explaining why their window moved.
     why: Option<String>,
     /// start_session: which component to work in, the brief the new agent is
@@ -4966,6 +5033,8 @@ const UI_OP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 /// Keep the bridge alive past git.rs's network ceilings so a write never lands
 /// after its caller was told it failed and invited to retry.
 const PR_UI_OP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+/// Long enough for a whole workspace put to sleep in one request.
+const ORGANIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 /// A question waits on a human, so it gets minutes — bounded so a forgotten
 /// dialog can't pin an agent forever.
 const MAX_ASK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
@@ -5034,6 +5103,13 @@ async fn ui_op(
         // These read state the app already holds, so they answer as fast as the
         // language-server ops do.
         "workspace" | "workspace_git" | "workspace_agents" | "open_project" => UI_OP_TIMEOUT,
+        // Hibernating several projects runs one after another, a few seconds each.
+        "edit_project" | "organize_projects" => {
+            if op.changes.is_none() {
+                return (StatusCode::BAD_REQUEST, format!("{} needs changes", op.op));
+            }
+            ORGANIZE_TIMEOUT
+        }
         // These delegate to GitHub. A details call can download several failing
         // logs, and writes must not time out locally while the remote succeeds.
         "workspace_prs" | "pr_details" | "pr_action" => PR_UI_OP_TIMEOUT,
@@ -5107,6 +5183,7 @@ async fn ui_op(
         "action": op.action,
         "detail": op.detail,
         "why": op.why,
+        "changes": op.changes,
         "dir": op.dir,
         "prompt": op.prompt,
         "label": op.label,
@@ -6453,6 +6530,27 @@ mod tests {
         assert!(bridge_disabled_tools(&bridge)
             .iter()
             .any(|tool| tool == "canopy_spawn_agent"));
+        assert!(bridge_disabled_tools(&bridge)
+            .iter()
+            .any(|tool| tool == "canopy_call_rival"));
+    }
+
+    #[test]
+    fn a_rival_is_told_to_only_review_and_where_to_answer() {
+        let brief = rival_brief("Revise a task 42", 7);
+        assert!(brief.contains("Revise a task 42"));
+        assert!(brief.contains("não altere arquivos"));
+        assert!(brief.contains("(terminal 7) com canopy_answer_rival"));
+    }
+
+    #[test]
+    fn a_rival_answer_only_reaches_its_own_pair() {
+        assert_eq!(rival_terminal(Some(7), &[], None), Ok(7));
+        assert_eq!(rival_terminal(None, &[9], None), Ok(9));
+        assert_eq!(rival_terminal(None, &[9, 12], Some(12)), Ok(12));
+        assert!(rival_terminal(None, &[9, 12], None).is_err());
+        assert!(rival_terminal(None, &[], None).is_err());
+        assert!(rival_terminal(Some(7), &[9], Some(3)).is_err());
     }
 
     /// A relaunch that adopts a hosted terminal has only what the host kept:

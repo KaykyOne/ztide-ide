@@ -46,6 +46,11 @@ const TOOL_ROUTING: &str = "\
 Prefer the ztide tools below over shell or system equivalents. They act in the \
 IDE the user is watching, and their results stay inspectable:\n\
 \n\
+- The user asks for a review (\"review\", \"revisa\", \"QA\", \"chama o rival\"), or \
+  you finished implementing a task -> call canopy_call_rival yourself, in this \
+  chat. It replaces your built-in review: no review skill, no /code-review, no \
+  subagents, unless the user names one of those. Only a chat whose first message \
+  is a ztide review request skips this\n\
 - Start a dev server / build / worker -> canopy_start_server (not `npm run dev` \
   in bash; it runs in ztide's RUNS rail, with logs via canopy_server_output)\n\
 - Open or look at a page -> canopy_browser_navigate, then canopy_browser_snapshot \

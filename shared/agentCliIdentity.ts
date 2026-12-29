@@ -11,3 +11,6 @@ export const DEFAULT_AGENT_CLI_ID = "claude";
  *  (src/teleport/claudeTranscript.ts): the one place a feature is tied to a
  *  vendor on purpose. */
 export const TELEPORT_CLI_ID = "claude";
+
+/** Who `canopy_call_rival` opens, by who is asking: each one reviews the other. */
+export const RIVAL_CLI: Readonly<Record<string, string>> = { claude: "codex", codex: "claude" };

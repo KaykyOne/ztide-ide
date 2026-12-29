@@ -18,9 +18,9 @@ import { getSettings } from "./settings";
  *  the type here rather than letting each define its own. */
 export type MascotState = AshState;
 
-export type MascotId = "ash";
+export type MascotId = "ash" | "mahoraga";
 
-export const DEFAULT_MASCOT: MascotId = "ash";
+export const DEFAULT_MASCOT: MascotId = "mahoraga";
 
 export interface MascotDef {
   id: MascotId;
@@ -34,6 +34,11 @@ export const MASCOTS: MascotDef[] = [
     id: "ash",
     label: "Ash",
     note: "The ztide mark, read as a face",
+  },
+  {
+    id: "mahoraga",
+    label: "Mahoraga",
+    note: "The wheel turns as it adapts",
   },
 ];
 
@@ -57,6 +62,8 @@ export function mascotGlyph(
   id: MascotId = currentMascot(),
 ): string {
   switch (id) {
+    // Two characters say the state, not the face: both share them.
+    case "mahoraga":
     case "ash":
     default:
       return ashGlyph(state);

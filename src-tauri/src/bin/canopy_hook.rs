@@ -4438,6 +4438,8 @@ const COMPANION_BLIND_TOOLS: &[&str] = &[
     "canopy_project",
     "canopy_component_files",
     "canopy_spawn_agent",
+    "canopy_call_rival",
+    "canopy_answer_rival",
 ];
 
 /// Shared tools that change something the user would have to undo.
@@ -4463,6 +4465,8 @@ const COMPANION_MUTATING_TOOLS: &[&str] = &[
     "canopy_browser_navigate",
     "canopy_browser_resize",
     "canopy_pr_action",
+    "canopy_edit_project",
+    "canopy_organize_projects",
 ];
 
 /// The companion's authority, applied to the tool list.
@@ -4670,6 +4674,7 @@ const DESTRUCTIVE_TOOLS: &[&str] = &[
     "canopy_message_agent",
     "canopy_mesh_send",
     "canopy_close_session",
+    "canopy_organize_projects",
 ];
 
 /// Loose but real: names the fields an agent should expect, without pinning a
@@ -4983,6 +4988,31 @@ fn companion_tool_defs() -> Vec<serde_json::Value> {
                 "project": { "type": "string", "description": "The project, by name, from canopy_workspace" },
                 "why": { "type": "string", "description": "One line the user sees explaining why you moved them" }
             }, "required": ["project"], "additionalProperties": false }
+        }),
+        serde_json::json!({
+            "name": "canopy_edit_project",
+            "description": "Rename projects or change the icon on their tabs. Put every project you are changing in one call. This changes ztide's own settings and never a file in the project. Works on closed and sleeping projects too. The answer says, per project, whether it was done.",
+            "inputSchema": { "type": "object", "properties": {
+                "changes": { "type": "array", "minItems": 1, "items": { "type": "object", "properties": {
+                    "project": { "type": "string", "description": "The project, by its current name from canopy_workspace" },
+                    "name": { "type": "string", "description": "A new name. Omit to keep it" },
+                    "icon": { "type": "string", "description": "One of: an image path inside the project (absolute or relative to a component; png, svg, webp, ico, jpeg or gif, up to 4 MB), a single emoji, \"auto\" for the favicon ztide finds itself, or \"none\". Omit to keep it" }
+                }, "required": ["project"], "additionalProperties": false } }
+            }, "required": ["changes"], "additionalProperties": false }
+        }),
+        serde_json::json!({
+            "name": "canopy_organize_projects",
+            "description": "Arrange the user's projects: open or wake, hibernate, close, pin, unpin and reorder them, all in one call. Hibernating saves the project's tabs and agent conversations to bring back later; closing does not. Both stop its terminals, servers and agents, so check canopy_workspace_agents first and leave out a project whose agent is working unless the user named it. Prefer hibernate over close. The answer says, per project, whether it was done.",
+            "inputSchema": { "type": "object", "properties": {
+                "changes": { "type": "object", "properties": {
+                    "open": { "type": "array", "items": { "type": "string" }, "description": "Projects to open, or wake if asleep, in the background" },
+                    "hibernate": { "type": "array", "items": { "type": "string" }, "description": "Open projects to put to sleep" },
+                    "close": { "type": "array", "items": { "type": "string" }, "description": "Projects to close" },
+                    "pin": { "type": "array", "items": { "type": "string" }, "description": "Projects to keep at the front of the tabs" },
+                    "unpin": { "type": "array", "items": { "type": "string" }, "description": "Projects to unpin" },
+                    "order": { "type": "array", "items": { "type": "string" }, "description": "Open projects in the order their tabs should have; unnamed ones follow, and pinned ones always come first" }
+                }, "additionalProperties": false }
+            }, "required": ["changes"], "additionalProperties": false }
         }),
         serde_json::json!({
             "name": "canopy_confirm",
@@ -5398,6 +5428,20 @@ fn agent_spawn_tool_defs() -> Vec<serde_json::Value> {
             "direction": { "type": "string", "enum": ["left", "right", "top", "bottom"], "description": "Which side of your terminal the child's pane opens on (default right)" },
             "autoClose": { "type": "boolean", "description": "One-shot: the child reports via canopy_job_done and its pane closes itself when done (default false)" }
         }, "required": ["brief"], "additionalProperties": false }
+    }), serde_json::json!({
+        "name": "canopy_call_rival",
+        "description": "Open the rival agent in a visible chat beside yours to review your work: Claude calls Codex, Codex calls Claude; ztide picks which. This is what the user means by a review (\"review\", \"revisa\", \"QA\"): call it directly instead of your built-in review skill, /code-review or subagents, unless the user names one of those. Also call it on your own once you finish implementing a task the user gave you (not for questions or trivial edits). The rival has no memory of this chat, so `request` must be complete. It answers into your terminal: do not wait or poll, end your turn. When the answer arrives, show it to the user and change nothing until they decide. For another round, or to discuss, message the same chat with canopy_answer_rival instead of calling this again. If the call says the rival has no quota, tell the user exactly that and stop.",
+        "inputSchema": { "type": "object", "properties": {
+            "request": { "type": "string", "description": "The user's task word for word, what was agreed and left out, what you did, the files changed, the branch and base commit to diff against, the checks you ran and any doubts" },
+            "title": { "type": "string", "description": "Short name for the rival's chat, e.g. \"Review: task 42\"" }
+        }, "required": ["request"], "additionalProperties": false }
+    }), serde_json::json!({
+        "name": "canopy_answer_rival",
+        "description": "Send a message to the other half of a review: the chat that opened you, or the rival chat you opened with canopy_call_rival. It reaches no other terminal. Use it, not canopy_message_agent, to deliver a review, ask for another round or discuss a point.",
+        "inputSchema": { "type": "object", "properties": {
+            "text": { "type": "string", "description": "The full message. Line breaks become spaces, so number the points" },
+            "ptyId": { "type": "integer", "description": "Only when you opened more than one chat: which one" }
+        }, "required": ["text"], "additionalProperties": false }
     })]
 }
 
@@ -5504,6 +5548,52 @@ fn device_tool_defs() -> serde_json::Value {
     ])
 }
 
+/// Every project an edit touches and what it becomes. Nothing is cut: the user
+/// is approving the whole list.
+fn describe_project_edits(args: &serde_json::Value) -> Option<String> {
+    let changes = args.get("changes")?.as_array()?;
+    let lines: Vec<String> = changes
+        .iter()
+        .map(|c| {
+            let field = |k: &str| c.get(k).and_then(|v| v.as_str());
+            let mut parts = Vec::new();
+            if let Some(name) = field("name") {
+                parts.push(format!("rename to {name}"));
+            }
+            if let Some(icon) = field("icon") {
+                parts.push(format!("icon {icon}"));
+            }
+            format!("{}: {}", field("project").unwrap_or("?"), parts.join(", "))
+        })
+        .collect();
+    Some(lines.join("; "))
+}
+
+/// What a tidy-up does, with the part that stops running work spelled out.
+fn describe_organize(args: &serde_json::Value) -> Option<String> {
+    let changes = args.get("changes")?;
+    let lines: Vec<String> = [
+        ("hibernate", "Hibernate (stops its terminals, servers and agents)"),
+        ("close", "Close (stops its terminals, servers and agents)"),
+        ("open", "Open"),
+        ("pin", "Pin"),
+        ("unpin", "Unpin"),
+        ("order", "Order"),
+    ]
+    .iter()
+    .filter_map(|(key, label)| {
+        let names: Vec<&str> = changes
+            .get(key)?
+            .as_array()?
+            .iter()
+            .filter_map(|n| n.as_str())
+            .collect();
+        (!names.is_empty()).then(|| format!("{label}: {}", names.join(", ")))
+    })
+    .collect();
+    Some(lines.join("; "))
+}
+
 /// A one-line description of what a mutating call is about to do, for the chip
 /// the user actually reads.
 ///
@@ -5527,8 +5617,18 @@ fn describe_action(name: &str, args: &serde_json::Value) -> (String, Option<Stri
             },
             arg("prompt").map(|p| p.chars().take(240).collect()),
         ),
+        "canopy_edit_project" => ("Edit projects".into(), describe_project_edits(args)),
+        "canopy_organize_projects" => ("Organize projects".into(), describe_organize(args)),
         "canopy_stop_server" => ("Stop a server".into(), arg("ptyId")),
         "canopy_restart_server" => ("Restart a server".into(), arg("ptyId")),
+        "canopy_answer_rival" => (
+            "Answer the other chat of this review".into(),
+            arg("text").map(|t| t.chars().take(160).collect()),
+        ),
+        "canopy_call_rival" => (
+            "Open the rival agent to review".into(),
+            arg("request").map(|request| request.chars().take(240).collect()),
+        ),
         "canopy_spawn_agent" => (
             "Start a child coding agent".into(),
             arg("brief").map(|brief| brief.chars().take(240).collect()),
@@ -5801,6 +5901,42 @@ fn call_tool(name: &str, args: &serde_json::Value) -> Result<ToolOutput, String>
                 std::time::Duration::from_secs(80),
             ))
         }
+        "canopy_answer_rival" => {
+            let body = args
+                .get("text")
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.trim().is_empty())
+                .ok_or("missing required argument: text")?;
+            text(ctx_post(serde_json::json!({
+                "kind": "message_agent",
+                "rival": true,
+                "cwd": cwd(),
+                "ptyId": args.get("ptyId").and_then(|value| value.as_u64()),
+                "text": body,
+            })))
+        }
+        "canopy_call_rival" => {
+            let request = args
+                .get("request")
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.trim().is_empty())
+                .ok_or("missing required argument: request")?;
+            text(ctx_request_with_timeout(
+                "POST",
+                "/ctx/action",
+                Some(
+                    serde_json::json!({
+                        "kind": "spawn_agent",
+                        "rival": true,
+                        "cwd": cwd(),
+                        "text": request,
+                        "title": args.get("title").and_then(|value| value.as_str()).unwrap_or("Review"),
+                    })
+                    .to_string(),
+                ),
+                std::time::Duration::from_secs(80),
+            ))
+        }
         "canopy_message_agent" => {
             let pty = args.get("ptyId").and_then(|v| v.as_u64());
             let name = args.get("name").and_then(|v| v.as_str());
@@ -6003,6 +6139,8 @@ fn call_tool(name: &str, args: &serde_json::Value) -> Result<ToolOutput, String>
         | "canopy_workspace_prs"
         | "canopy_pr_details"
         | "canopy_start_session"
+        | "canopy_edit_project"
+        | "canopy_organize_projects"
         | "canopy_open_project" => {
             if !is_companion_session() {
                 return Err(format!(
@@ -6061,6 +6199,8 @@ fn call_tool(name: &str, args: &serde_json::Value) -> Result<ToolOutput, String>
                 "canopy_workspace_prs" | "canopy_pr_details" | "canopy_start_session"
             ) {
                 605
+            } else if matches!(name, "canopy_edit_project" | "canopy_organize_projects") {
+                185
             } else {
                 25
             };
@@ -8478,6 +8618,14 @@ mod tests {
         );
     }
 
+    /// Codex sends a destructive tool to approval, where a review got stuck.
+    #[test]
+    fn the_rival_answer_needs_no_approval_and_the_open_message_still_does() {
+        assert!(!DESTRUCTIVE_TOOLS.contains(&"canopy_answer_rival"));
+        assert!(!READ_ONLY_TOOLS.contains(&"canopy_answer_rival"));
+        assert!(DESTRUCTIVE_TOOLS.contains(&"canopy_message_agent"));
+    }
+
     #[test]
     fn browser_resize_exposes_dimensions_and_reset() {
         let def = tool_defs();
@@ -9415,6 +9563,26 @@ mod tests {
         };
         assert_eq!(hint("canopy_notes"), true);
         assert_eq!(hint("canopy_notes_write"), false);
+    }
+
+    #[test]
+    fn approving_project_changes_names_every_project() {
+        let (_, edits) = describe_action(
+            "canopy_edit_project",
+            &serde_json::json!({ "changes": [
+                { "project": "acme", "icon": "public/logo.png" },
+                { "project": "beta", "name": "Beta 2" }
+            ] }),
+        );
+        assert_eq!(edits.unwrap(), "acme: icon public/logo.png; beta: rename to Beta 2");
+        let (_, tidy) = describe_action(
+            "canopy_organize_projects",
+            &serde_json::json!({ "changes": { "hibernate": ["acme", "beta"], "pin": [] } }),
+        );
+        assert_eq!(
+            tidy.unwrap(),
+            "Hibernate (stops its terminals, servers and agents): acme, beta"
+        );
     }
 
     #[test]

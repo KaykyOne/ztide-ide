@@ -30,6 +30,9 @@ import {
   MAX_COMPANION_ATTACHMENT_BYTES,
   readFileBase64,
 } from "../fileData";
+import { IconMic } from "../../shared/icons";
+import { useEscape } from "../useEscape";
+import { insertSpoken, useVoiceInput, type VoicePhase } from "../useVoiceInput";
 import { Markdown } from "./Markdown";
 import { Select } from "./ui";
 
@@ -64,6 +67,21 @@ interface Props {
   onModel?: (id: string) => void;
 }
 
+const VOICE_LABEL: Record<VoicePhase, string> = {
+  idle: "Dictate a message",
+  loading: "Cancel dictation",
+  recording: "Stop and write it down",
+  transcribing: "Writing it down",
+  downloading: "Downloading the voice model",
+};
+
+const VOICE_STATUS: Record<Exclude<VoicePhase, "idle">, string> = {
+  loading: "Opening the microphone…",
+  recording: "Listening. Press the mic to finish, Esc to discard.",
+  transcribing: "Writing it down…",
+  downloading: "Downloading the voice model…",
+};
+
 export function CompanionChat({
   state,
   name,
@@ -92,6 +110,36 @@ export function CompanionChat({
   const attachmentAbortRef = useRef<AbortController | null>(null);
   const log = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+
+  // Spoken words land in the draft, never straight in the conversation: the
+  // user reads what was understood before it is sent.
+  const mic = useRef<HTMLButtonElement>(null);
+  const caretAfterVoice = useRef<number | null>(null);
+  const voice = useVoiceInput(
+    (spoken) => {
+      const field = input.current;
+      const next = insertSpoken(
+        draft,
+        field?.selectionStart ?? draft.length,
+        field?.selectionEnd ?? draft.length,
+        spoken,
+      );
+      caretAfterVoice.current = next.caret;
+      setDraft(next.text);
+    },
+    (level) => mic.current?.style.setProperty("--mic-level", level.toFixed(2)),
+  );
+  useLayoutEffect(() => {
+    const caret = caretAfterVoice.current;
+    if (caret === null) return;
+    caretAfterVoice.current = null;
+    input.current?.focus();
+    input.current?.setSelectionRange(caret, caret);
+  }, [draft]);
+  // Escape drops the recording and leaves the panel open.
+  useEscape(voice.cancel, voice.phase === "recording" || voice.phase === "loading", {
+    blocksTerminal: false,
+  });
 
   // What the next message will be grounded in — the same spotlight the
   // envelope reads, shown so "which project does it think I'm on" is never a
@@ -384,7 +432,32 @@ export function CompanionChat({
         >
           {attaching ? "…" : "+"}
         </label>
+        {voice.supported && (
+          <button
+            ref={mic}
+            type="button"
+            className={`companion-attach companion-mic companion-mic-${voice.phase}`}
+            aria-label={VOICE_LABEL[voice.phase]}
+            aria-pressed={voice.phase === "recording"}
+            title={VOICE_LABEL[voice.phase]}
+            disabled={dead || voice.phase === "transcribing" || voice.phase === "downloading"}
+            onClick={voice.toggle}
+          >
+            <IconMic size={14} />
+          </button>
+        )}
         <div className="companion-compose-body">
+          {voice.error && (
+            <div className="companion-attachment-error" role="alert">
+              {voice.error}
+            </div>
+          )}
+          {voice.phase !== "idle" && (
+            <div className="companion-voice-status" role="status">
+              {VOICE_STATUS[voice.phase]}
+              {voice.detail && ` ${voice.detail}`}
+            </div>
+          )}
           {attachmentError && (
             <div className="companion-attachment-error" role="alert">
               {attachmentError}

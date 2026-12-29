@@ -71,6 +71,23 @@ export const COMPANION_TOOL_GROUPS: AgentToolGroup[] = [
     ],
   },
   {
+    id: "companion-projects",
+    label: "Tidying your projects",
+    blurb: "Changes to how ztide shows your projects. Never to the files in them.",
+    tools: [
+      {
+        name: "canopy_edit_project",
+        label: "Edit projects",
+        note: "Rename a project or change its tab icon, several at once",
+      },
+      {
+        name: "canopy_organize_projects",
+        label: "Organize projects",
+        note: "Open, hibernate, close, pin and reorder projects",
+      },
+    ],
+  },
+  {
     id: "companion-reach",
     label: "Reaching you",
     blurb: "How the companion puts something in front of you, and asks before acting.",
@@ -105,6 +122,8 @@ export const PER_PROJECT_TOOLS: string[] = [
   "canopy_project",
   "canopy_component_files",
   "canopy_spawn_agent",
+  "canopy_call_rival",
+  "canopy_answer_rival",
 ];
 
 /** Shared tools that change something the user would have to undo.
@@ -131,6 +150,8 @@ export const MUTATING_TOOLS: string[] = [
   "canopy_browser_navigate",
   "canopy_browser_resize",
   "canopy_pr_action",
+  "canopy_edit_project",
+  "canopy_organize_projects",
 ];
 
 /** Everything a companion session holds: the shared set plus its own.

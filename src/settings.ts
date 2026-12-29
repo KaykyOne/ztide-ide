@@ -167,6 +167,7 @@ export type DictationModKey =
 export const DEFAULT_DICTATION_MOD_KEY: DictationModKey = "ShiftLeft";
 const DICTATION_TRIGGER_REVISION = 2;
 const SIDEBAR_LAYOUT_REVISION = 1;
+const MASCOT_REVISION = 1;
 
 function isFormerDefaultDictationHotkey(h: Hotkey | undefined): boolean {
   if (!h || h.code !== "KeyD" || h.shift) return false;
@@ -242,9 +243,6 @@ export interface Settings {
   /** Onde um shell novo abre: no painel de baixo (Ctrl+J, como no VS Code) ou
    *  como aba na área de edição. Agentes e comandos sempre abrem em aba. */
   terminalLocation: "panel" | "editor";
-  /** Faixa de abas: false encolhe as abas para caber (sem scroll lateral),
-   *  true mantém a largura delas e rola de lado. */
-  tabsScroll: boolean;
   /** Auto save dos arquivos abertos no editor. */
   autoSave: "off" | "afterDelay" | "onFocusChange";
   /** Espera depois da última tecla, no modo afterDelay. */
@@ -323,6 +321,8 @@ export interface Settings {
    *  Not a boolean: "which" is the question, and a second mascot should be a
    *  registry entry rather than a schema change. */
   mascot: MascotId;
+  /** Which default mascot this file has already been moved to. */
+  mascotRevision: number;
 
   // ---- Side panel behaviour (Appearance). Three independent choices about
   // one panel: how it opens, how it closes, and whether it covers the work or
@@ -717,7 +717,6 @@ export const DEFAULTS: Settings = {
   scrollback: 5_000,
   sessionNameTheme: "canopy",
   terminalLocation: "panel",
-  tabsScroll: false,
   autoSave: "afterDelay",
   autoSaveDelayMs: 1000,
   keymapProfile: "canopy",
@@ -789,7 +788,8 @@ export const DEFAULTS: Settings = {
   // a *value* back from it would be a live cycle evaluated while this very
   // object is being built. The type import below is erased and safe, and
   // mascots.test.ts asserts the two stay in agreement.
-  mascot: "ash",
+  mascot: "mahoraga",
+  mascotRevision: MASCOT_REVISION,
   sidebarHover: false,
   sidebarClickOutsideCloses: false,
   sidebarOverlay: false,
@@ -941,7 +941,6 @@ export function getSettings(): Settings {
     if (value.terminalEngine !== "xterm") value.terminalEngine = "ghostty";
     if (value.terminalLocation !== "panel" && value.terminalLocation !== "editor")
       value.terminalLocation = DEFAULTS.terminalLocation;
-    if (typeof value.tabsScroll !== "boolean") value.tabsScroll = DEFAULTS.tabsScroll;
     if (!["off", "afterDelay", "onFocusChange"].includes(value.autoSave))
       value.autoSave = DEFAULTS.autoSave;
     if (!Number.isFinite(value.autoSaveDelayMs) || value.autoSaveDelayMs < 200)
@@ -955,6 +954,12 @@ export function getSettings(): Settings {
       value.sidebarClickOutsideCloses = DEFAULTS.sidebarClickOutsideCloses;
       value.sidebarOverlay = DEFAULTS.sidebarOverlay;
       value.sidebarLayoutRevision = SIDEBAR_LAYOUT_REVISION;
+    }
+    if (stored.mascotRevision !== MASCOT_REVISION) {
+      // Same reason: a saved "ash" was the only mascot there was, not a pick.
+      // Choosing Ash from here on is saved with the revision, and stays.
+      value.mascot = DEFAULTS.mascot;
+      value.mascotRevision = MASCOT_REVISION;
     }
     if (stored.dictationTriggerRevision !== DICTATION_TRIGGER_REVISION) {
       // Full settings snapshots made the old combo look user-selected on every

@@ -447,14 +447,15 @@ describe("PaneBar middle click", () => {
   });
 });
 
-describe("PaneBar tab width toggle", () => {
-  it("fits tabs by default and switches to scrolling", () => {
-    localStorage.clear();
+describe("PaneBar strip", () => {
+  it("scrolls sideways with the wheel, only when tabs do not fit", () => {
     const { container } = render(paneBar({ tabGroups: [run("tabs", [term("t1", "zsh")])] }));
-    const strip = container.querySelector(".tabs")!;
-    expect(strip.classList.contains("tabs-fit")).toBe(true);
-    fireEvent.click(screen.getByTitle("Rolar abas lateralmente"));
-    expect(strip.classList.contains("tabs-fit")).toBe(false);
-    localStorage.clear();
+    const strip = container.querySelector<HTMLElement>(".tabs")!;
+    fireEvent.wheel(strip, { deltaY: 40 });
+    expect(strip.scrollLeft).toBe(0);
+    Object.defineProperty(strip, "scrollWidth", { value: 900 });
+    Object.defineProperty(strip, "clientWidth", { value: 300 });
+    fireEvent.wheel(strip, { deltaY: 40 });
+    expect(strip.scrollLeft).toBe(40);
   });
 });

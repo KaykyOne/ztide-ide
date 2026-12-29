@@ -97,6 +97,7 @@ import { NotificationCenter } from "./components/NotificationCenter";
 import { runUiOp, type CompanionOps, type WorkspaceProject } from "./agentOps";
 import { startClaudeIdeBridge } from "./claudeIdeBridge";
 import { workspaceAgents, workspaceGit, workspaceSearch } from "./companionWorkspace";
+import { editProjects, organizeProjects } from "./companionProjects";
 import { companionName, summonCompanion } from "./companion";
 import type { CompanionProposal } from "./companionSession";
 import { personaBinding } from "./personaBinding";
@@ -159,6 +160,7 @@ import {
   checkDesktopClis,
   nativeUpdateOffEnv,
   orderWithPins,
+  withoutProject,
 } from "./projects";
 import { useCliAutoUpdater } from "./cliAutoUpdate";
 import { TooltipLayer } from "./components/TooltipLayer";
@@ -235,6 +237,8 @@ const PROJECTLESS_OPS = new Set([
   "reviews",
   "start_session",
   "open_project",
+  "edit_project",
+  "organize_projects",
 ]);
 
 /** Ticket for one companion-requested session launch, so the ProjectView that
@@ -1532,7 +1536,7 @@ export default function App() {
             wsRef.current.openIds.filter((x) => x !== id && !isHibernating(x)),
           );
           notify(
-            `${project.name} is hibernating — its tab is still there, wake it when you need it.`,
+            `${project.name} is hibernating — find it under Hibernating projects.`,
             "success",
           );
           window.setTimeout(
@@ -2553,10 +2557,20 @@ export default function App() {
   const deleteProject = useCallback(
     (id: string) => {
       const state = wsRef.current;
-      if (state.openIds.includes(id)) void closeProject(id);
-      update({ projects: state.projects.filter((p) => p.id !== id) });
+      const next = withoutProject(state, id);
+      // Started first: it reads the project's paths before its first await, and
+      // the workspace below no longer has them. Not waited for, so a tab opened
+      // or picked meanwhile is never overwritten by a late close.
+      if (state.openIds.includes(id))
+        void releaseProject(
+          id,
+          next.openIds.filter((x) => !isHibernating(x)),
+        );
+      wsRef.current = next;
+      update(next);
+      clearHibernation(id);
     },
-    [update, closeProject],
+    [update, releaseProject],
   );
 
   // Stable titlebar handlers — kept out of render so the memoized TitleBar
@@ -2575,9 +2589,8 @@ export default function App() {
       const digit = digitFromEvent(e);
       if (digit === null || !hintModifierOnly(e, "projects")) return;
       const { openIds, projects } = wsRef.current;
-      // The same order the pills are drawn in: ids without a project are
-      // filtered out of the strip, so they must not be counted here either.
-      const id = openIds.filter((i) => projects.some((p) => p.id === i))[
+      // Match the visible tabs and their digit hints.
+      const id = openIds.filter((i) => !isHibernating(i) && projects.some((p) => p.id === i))[
         digit - 1
       ];
       if (!id) return;
@@ -2893,6 +2906,85 @@ export default function App() {
       }),
     [],
   );
+  /** The companion changing project settings and arrangement. One request at a
+   *  time: hibernating plays through a single overlay, and two edits saving at
+   *  once would each write the other's project back as it was. */
+  const companionProjectQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const companionProjectOps = useMemo(() => {
+    const queued = <T,>(run: () => Promise<T>): Promise<T> => {
+      const next = companionProjectQueue.current.then(run, run);
+      companionProjectQueue.current = next.catch(() => {});
+      return next;
+    };
+    const projects = () => wsRef.current.projects;
+    const save = async (id: string, change: (p: Project) => Project) => {
+      const apply = () => wsRef.current.projects.map((p) => (p.id === id ? change(p) : p));
+      await saveWorkspaceStrict({ ...wsRef.current, projects: apply() });
+      // Applied again rather than reused: the workspace may have moved on
+      // while the write was in flight.
+      const next = apply();
+      const openIds = orderWithPins(wsRef.current.openIds, next);
+      wsRef.current = { ...wsRef.current, projects: next, openIds };
+      update({ projects: next, openIds });
+    };
+    const pathInUse = (path: string) =>
+      wsRef.current.projects.some(
+        (p) =>
+          wsRef.current.openIds.includes(p.id) &&
+          !isHibernating(p.id) &&
+          p.components.some((c) => c.path === path),
+      );
+    return {
+      editProjects: (changes: unknown) =>
+        queued(() =>
+          editProjects(changes, {
+            projects,
+            save,
+            readFile: async (root, path, maxBytes) => {
+              if (pathInUse(root)) return ipc.fsReadFile(path, maxBytes);
+              // A closed or sleeping project's folders are out of scope: let
+              // this one in for the read, then give it back unless the user
+              // opened the project meanwhile.
+              await ipc.workspaceAdd(root);
+              try {
+                return await ipc.fsReadFile(path, maxBytes);
+              } finally {
+                if (!pathInUse(root)) await ipc.workspaceRemove(root).catch(() => {});
+              }
+            },
+          }),
+        ),
+      organizeProjects: (changes: unknown) =>
+        queued(() =>
+          organizeProjects(changes, {
+            projects,
+            save,
+            openIds: () => wsRef.current.openIds,
+            isHibernating,
+            open: (id) => prepareProjectForAgentAction(id, false),
+            close: (id) => closeProjectRef.current(id),
+            hibernate: async (id) => {
+              const front = wsRef.current.activeId;
+              hibernateProject(id);
+              // Its own timeout is 2.5s; the frost then takes about 1.5s more,
+              // and starting the next one before it lifts would cut it short.
+              for (let waited = 0; !isHibernating(id); waited += 100) {
+                if (waited >= 3000) throw new Error("its tabs couldn't be saved, so it stays open");
+                await new Promise((r) => window.setTimeout(r, 100));
+              }
+              await new Promise((r) => window.setTimeout(r, 1700));
+              // Falling asleep brought it to the front; put the user back.
+              if (front && front !== id && wsRef.current.activeId === id) update({ activeId: front });
+            },
+            setOrder: (openIds) => {
+              const next = orderWithPins(openIds, wsRef.current.projects);
+              wsRef.current = { ...wsRef.current, openIds: next };
+              update({ openIds: next });
+            },
+          }),
+        ),
+    };
+  }, [update, prepareProjectForAgentAction, hibernateProject]);
   const companionOpsRef = useRef<CompanionOps | null>(null);
   companionOpsRef.current = useMemo(
     () =>
@@ -2938,11 +3030,12 @@ export default function App() {
               workspaceAgents(companionProjects, project),
             search: (query: string, limit: number) => workspaceSearch(query, limit),
             startSession: (req) => startSessionRef.current(req),
+            ...companionProjectOps,
           }
         : null,
     // `companionProjects` is the only live input; everything else is a ref or
     // a module function.
-    [companionOn, companionProjects, notify],
+    [companionOn, companionProjects, companionProjectOps, notify],
   );
   // Start and stop with the setting, and restart when the workspace changes
   // shape — the brief names every project and the session is given every root,
@@ -3127,8 +3220,12 @@ export default function App() {
         }),
       onEdit: editProject,
       onNew: newProject,
+      onHibernate: hibernateProject,
+      onTogglePin: togglePinProject,
+      onClose: handleCloseProject,
+      onRequestDelete: setConfirmDelete,
     }),
-    [ws.projects, ws.openIds, ws.activeId, hibernated, projectIcons, pendingCount, openProject, wakeProject, editProject, newProject],
+    [ws.projects, ws.openIds, ws.activeId, hibernated, projectIcons, pendingCount, openProject, wakeProject, editProject, newProject, hibernateProject, togglePinProject, handleCloseProject],
   );
 
   // Stable per-project handlers, so memo(ProjectView) isn't defeated by fresh
@@ -3458,6 +3555,7 @@ export default function App() {
         onTogglePinProject={togglePinProject}
         onWakeProject={wakeProject}
         onEditProject={editProject}
+        onRequestDeleteProject={setConfirmDelete}
         onNewProject={newProject}
         onManageProjects={openManager}
         projectIcons={projectIcons}

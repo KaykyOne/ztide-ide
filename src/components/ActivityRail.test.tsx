@@ -12,7 +12,6 @@ const props = {
   changeBadge: 0,
   serversBadge: 0,
   prsBadge: 0,
-  tasksBadge: 0,
   pendingCount: 0,
   urgentCount: 0,
   onSelectTab: () => {},
@@ -38,15 +37,10 @@ describe("ActivityRail", () => {
       "Toggle sidebar",
       "Toggle projects",
       "Project — Components, files & servers",
-      "Project — Integrations — local services, linked accounts and deployments",
       "Source control & Review — Source control — session changes, branches, commits and worktrees",
       "Source control & Review — Pull requests — every open project, one list",
-      "Source control & Review — Issues — GitHub, Linear, …",
       "Work — Agents — every live session, by project",
       "Work — DevBrain — tarefas, skills e notas do projeto",
-      "Work — Tasks — one-shot agent jobs",
-      "Work — Scratchpad — thoughts, ideas and to-dos you'll pick up later",
-      "Work — Research — what's been investigated, and what shipped from it",
       "Tools — MCP servers your agents can reach, from every CLI",
       "Settings (Cmd+,)",
       "Accounts",
@@ -119,7 +113,7 @@ describe("ActivityRail", () => {
     it("draws the 8x8 twins for every icon in the rail", () => {
       document.documentElement.dataset.theme = "pixel";
       const { container } = render(<ActivityRail {...props} />);
-      expect(boxes(container)).toEqual(Array(15).fill("0 0 8 8"));
+      expect(boxes(container)).toEqual(Array(10).fill("0 0 8 8"));
     });
 
     it("swaps back and forth when the skin changes under it", () => {

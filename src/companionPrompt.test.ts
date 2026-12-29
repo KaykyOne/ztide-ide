@@ -17,11 +17,11 @@ beforeEach(() => localStorage.clear());
 
 describe("the brief", () => {
   it("names the companion, and follows a rename", () => {
-    expect(buildCompanionPrompt(base)).toContain("You are Ash");
+    expect(buildCompanionPrompt(base)).toContain("You are Mahoraga");
     updateSettings({ companionName: "Sprig" });
     const p = buildCompanionPrompt(base);
     expect(p).toContain("You are Sprig");
-    expect(p).not.toContain("You are Ash");
+    expect(p).not.toContain("You are Mahoraga");
   });
 
   it("lists every project and every root, open or not", () => {

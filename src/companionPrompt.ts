@@ -88,6 +88,10 @@ const TOOL_NOTES: Record<string, string> = {
     "what every coding session in every project is doing right now. You are deliberately absent from this list.",
   canopy_workspace_search:
     "search ztide's own index across projects — past agent conversations, terminal scrollback, notes and research. Reaches things that are on no disk you can grep.",
+  canopy_edit_project:
+    "rename projects and set their tab icons. These are ztide settings, not files, so they are yours to change — never send the user to the Edit project dialog for them. To use a project's logo, find the image with `Glob` first and pass its path.",
+  canopy_organize_projects:
+    "open, hibernate, close, pin and reorder projects. Put a whole tidy-up in one call, so the user is asked once. Hibernating or closing stops everything running there: check `canopy_workspace_agents` first and leave out a project with an agent at work, unless they named it.",
   canopy_open_project:
     "put a project in front of the user. Use it when your answer is somewhere they should be looking.",
 };
