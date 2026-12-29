@@ -10,6 +10,8 @@ import {
 import { sanitizeHtml } from "../markdown";
 import { archiveBudgetError } from "../archiveBudget";
 import { Markdown } from "./Markdown";
+import * as ipc from "../ipc";
+import { resolveLocalImage } from "../pasteImage";
 import "highlight.js/styles/github-dark.css";
 
 const decoder = new TextDecoder();
@@ -53,18 +55,51 @@ export function hasSourceView(kind: ViewerKind): boolean {
  *  tab you were in* rather than of markdown. */
 export function MarkdownView({
   bytes,
+  path,
   onWikilink,
   onEdit,
 }: {
   bytes: Uint8Array;
+  /** Caminho do .md: com ele, imagens relativas (`![](assets/x.png)`) são
+   *  lidas do disco e mostradas. */
+  path?: string;
   onWikilink?: (target: string) => void;
   /** Persist the file after a checkbox was ticked. Absent for a read-only
    *  surface, which leaves the boxes rendered but inert. */
   onEdit?: (next: string) => void;
 }) {
   const text = useMemo(() => decoder.decode(bytes), [bytes]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // A CSP não deixa o webview carregar arquivo local direto: cada imagem
+  // relativa é lida pelo Rust e entra como blob URL.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !path) return;
+    const urls: string[] = [];
+    let cancelled = false;
+    for (const img of Array.from(el.querySelectorAll<HTMLImageElement>("img"))) {
+      const abs = resolveLocalImage(path, img.getAttribute("src") ?? "");
+      if (!abs) continue;
+      const ext = abs.split(".").pop()?.toLowerCase() ?? "";
+      void ipc
+        .fsReadFile(abs, 20 * 1024 * 1024)
+        .then((data) => {
+          if (cancelled) return;
+          const url = URL.createObjectURL(
+            new Blob([data as BlobPart], { type: IMAGE_TYPES[ext] ?? "application/octet-stream" }),
+          );
+          urls.push(url);
+          img.src = url;
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+      for (const u of urls) URL.revokeObjectURL(u);
+    };
+  }, [text, path]);
   return (
-    <div className="viewer-scroll">
+    <div className="viewer-scroll" ref={scrollRef}>
       <Markdown
         text={text}
         origin="owned"

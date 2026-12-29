@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type React from "react";
 import { format } from "../shortcuts";
 import type { LifeState } from "../../shared/agentLife";
@@ -11,18 +11,15 @@ import {
   CommitIcon,
   GitBranchIcon,
   GlobeIcon,
-  LinkIcon,
-  LiveShareIcon,
   PinIcon,
   PlugIcon,
   PullRequestIcon,
-  TeamIcon,
   TerminalIcon,
   TrackerIcon,
 } from "./icons";
 import type { AgentCli } from "../projects";
 import { AGENT_CLIS } from "../projects";
-import { getSettings } from "../settings";
+import { getSettings, subscribeSettings, updateSettings } from "../settings";
 import type { TabDrag } from "../tabDrag";
 import {
   ANCHOR_ATTR,
@@ -43,10 +40,7 @@ import { claimOwnerName } from "../claims";
 import { tabName } from "../tabName";
 import { Button } from "./ui";
 import { CliVersionFloor } from "./CliVersionFloor";
-import { badgeLabel } from "../teamMessaging/unread";
 import { ClaudeIdeBadge } from "./ClaudeIdeBadge";
-import { remoteTabTitle, useTailnetRemote, type TailnetLink } from "../tailnetRemote";
-import * as ipc from "../ipc";
 import { nextTickMs, PREVIEW_TICK_MS } from "../tabPreview";
 import {
   TabPreviewShot,
@@ -128,42 +122,7 @@ function HoverPreview({
   );
 }
 
-/** The tailnet link behind a terminal tab, if it is one. */
-function tailnetLinkOf(tab: TermSubTab, links: ReadonlyMap<number, TailnetLink>) {
-  const id = tab.attachId ?? tab.ptyId;
-  return id == null ? undefined : links.get(id);
-}
 
-/** Beside a tab whose link dropped: what is happening and what can be done.
- *  Nothing is shown while connected (or after the remote process ended: the tab
- *  keeps its output and says "Process exited" itself). */
-function TailnetLinkState({ link, onClose }: { link: TailnetLink; onClose: () => void }) {
-  const phase = link.phase;
-  if (phase.kind === "reconnecting")
-    return (
-      <span className="tab-tailnet-state" role="status">
-        <span>
-          Reconnecting to {link.machine}… (attempt {phase.attempt})
-        </span>
-        <Button size="sm" onClick={onClose}>
-          Close
-        </Button>
-      </span>
-    );
-  if (phase.kind === "lost")
-    return (
-      <span className="tab-tailnet-state" role="status">
-        <span>Lost connection to {link.machine}.</span>
-        <Button size="sm" onClick={() => void ipc.tailnetRemoteReconnect(link.ptyId).catch(() => {})}>
-          Reconnect
-        </Button>
-        <Button size="sm" onClick={onClose}>
-          Close tab
-        </Button>
-      </span>
-    );
-  return null;
-}
 
 function tabTitle(tab: SubTab): string {
   switch (tab.type) {
@@ -175,8 +134,6 @@ function tabTitle(tab: SubTab): string {
     case "commit": return `${tab.short} — ${tab.subject}`;
     case "branch": return `${tab.branch.branch}\n${tab.branch.worktree ?? "no worktree"}`;
     case "agent": return `${tab.agent} workspace\n${tab.cwd}`;
-    case "chat": return tab.peer === null ? "Team chat — everyone on the relay" : `Direct chat with ${tab.name}`;
-    case "collab": return `${tab.name} — live, owned by ${tab.ownerName}`;
     case "review": return `Review from ${tab.review.from}: ${tab.review.title}`;
     case "agents": return "Every agent session in this project — running, past, and how each CLI is wired in";
     case "research-list": return "Every research entry in this project";
@@ -185,10 +142,10 @@ function tabTitle(tab: SubTab): string {
     case "issues-list": return "Every issue from this project's connected trackers";
     case "task-history": return "Every one-shot task that has finished, and what it reported";
     case "workflows": return "Repository workflows, live steps, decisions, and durable run history";
+    case "usage": return "Quanto do limite do Claude e do Codex já foi usado";
     case "instructions": return "CLAUDE.md, AGENTS.md, skills and subagents — what every agent reads first";
     case "mcp": return `${tab.server.name} — the tools this MCP server exposes, and who can reach it`;
     case "claim": return `${claimOwnerName(tab.claim.owner)} claimed ${tab.claim.paths.join(", ")}${tab.claim.note ? `\n${tab.claim.note}` : ""}`;
-    case "shared-project": return `${tab.name} — shared live by ${tab.ownerName}`;
     case "preview": return tab.url || "Preview";
     case "device": return tab.serial ? `Android device ${tab.serial}` : "Android device";
     case "file": return tab.file.path;
@@ -206,8 +163,6 @@ function tabText(tab: SubTab, showAssignedName = false): string {
     case "commit": return `${tab.short} ${tab.subject}`;
     case "branch": return tab.branch.branch;
     case "agent": return tabDisplayLabel(tab);
-    case "chat": return tab.name;
-    case "collab": return `${tab.name} ⇄`;
     case "review": return tab.review.title;
     case "agents": return "Agents";
     case "research-list": return "All research";
@@ -216,10 +171,10 @@ function tabText(tab: SubTab, showAssignedName = false): string {
     case "issues-list": return "Issues";
     case "task-history": return "Completed tasks";
     case "workflows": return "Workflows";
+    case "usage": return "Uso";
     case "instructions": return "Agent instructions";
     case "mcp": return tab.server.name;
     case "claim": return tabDisplayLabel(tab);
-    case "shared-project": return tab.name;
     case "preview": return previewLabel(tab.url);
     case "device": return deviceLabel(tab.serial);
     case "file": return `${tab.file.name}${tab.file.dirty ? " •" : ""}`;
@@ -241,6 +196,13 @@ function Rail({
       key={c.id}
       className={`run-chip ${c.className ?? ""} ${c.active ? "run-chip-active" : ""} ${inMenu ? "rail-menu-chip" : ""}`}
       onClick={() => { c.onSelect(); if (inMenu) setOpen(false); }}
+      onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
+      onAuxClick={(e) => {
+        if (e.button !== 1) return;
+        e.preventDefault();
+        e.stopPropagation();
+        c.onClose();
+      }}
       title={c.tooltip}
     >
       {c.dot}
@@ -292,7 +254,6 @@ export interface PaneBarProps {
   flashTabId: string | null;
   renamingTabId: string | null;
   renameDraft: string;
-  collabPaths: Set<string>;
   isAgentTab: (t: SubTab) => t is TermSubTab;
   tabState: (t: TermSubTab) => LifeState;
   /** The native governor says this terminal is relatively high against its
@@ -301,8 +262,6 @@ export interface PaneBarProps {
   /** Unseen activity on this terminal — an additive ring, never a state of its
    *  own and never a reason to move the tab. */
   tabRing?: (t: TermSubTab) => boolean;
-  /** Unread messages on a team conversation tab that is not in front. */
-  tabUnread?: (t: SubTab) => number;
   /** Drag-to-reorder for the whole strip. One handle, not one per run: a tab is
    *  still confined to the run it was picked up from (the runs are handed to
    *  useTabDragGroups), but a dozen runs must not cost a dozen sets of window
@@ -336,20 +295,11 @@ export interface PaneBarProps {
   // active tab extra
   activeFileKind?: string;
   activeFileView?: string;
-  isSharedFile: boolean;
-  isRelayConnectedWithPeers: boolean;
   // launcher
   cliMenuOpen: boolean;
   setCliMenuOpen: (v: boolean) => void;
   installed: Record<string, boolean>;
   cliUpdates: Record<string, { hasUpdate?: boolean; installed?: string; latest?: string }>;
-  // share menus
-  shareMenuOpen: boolean;
-  setShareMenuOpen: (v: boolean) => void;
-  shareProjectMenuOpen: boolean;
-  setShareProjectMenuOpen: (v: boolean) => void;
-  relayMembers: { id: string; name: string }[];
-  isProjectShared: (memberId: string) => boolean;
   /** True only when the active tab is a terminal — gates scrollback/reset buttons. */
   isTerminalTab: boolean;
   // callbacks
@@ -362,12 +312,7 @@ export interface PaneBarProps {
   onNewShell: () => void;
   onClearScrollback: () => void;
   onHardReset: () => void;
-  /** Opens the Share sheet on the active terminal. Absent when it can't be
-   *  shared (not the owner's Canopy workspace), which hides the button. */
-  onShareTerminal?: () => void;
   onToggleView: () => void;
-  onShareFile: (memberId: string, memberName: string) => void;
-  onShareProject: (memberId: string, memberName: string) => void;
   onOpenPreview: () => void;
   onLaunchCli: (cli: AgentCli, where?: "workspace" | "current") => void;
   /** The non-default account new agents launch as, and the profile-capable
@@ -387,22 +332,20 @@ export interface PaneBarProps {
 function PaneBarImpl({
   tabGroups, stripDrag, stripRef, paneRef, termText, openStacks, onToggleStack,
   stripTabs, activeTabId, flashTabId, renamingTabId, renameDraft,
-  collabPaths, isAgentTab, tabState, tabRing, tabUnread, tabMemoryWarning, showHints,
+  isAgentTab, tabState, tabRing, tabMemoryWarning, showHints,
   shellChips, runChips, runSummary, showRunRail, shellMenuOpen, setShellMenuOpen,
   runMenuOpen, setRunMenuOpen, activeSection,
   activeFileKind, activeFileView,
-  isSharedFile, isRelayConnectedWithPeers, isTerminalTab,
+  isTerminalTab,
   cliMenuOpen, setCliMenuOpen, installed, cliUpdates,
-  shareMenuOpen, setShareMenuOpen, shareProjectMenuOpen, setShareProjectMenuOpen,
-  relayMembers, isProjectShared,
   onSelectTab, onTabContextMenu, onCloseTab, onCommitRename, onCancelRename,
   onRenameDraftChange, onNewShell,
-  onClearScrollback, onHardReset, onShareTerminal, onToggleView,
-  onShareFile, onShareProject, onOpenPreview, onLaunchCli, account, profileLabels, onRunCliUpdate,
+  onClearScrollback, onHardReset, onToggleView,
+  onOpenPreview, onLaunchCli, account, profileLabels, onRunCliUpdate,
   onRefreshInstalled, onRefreshUpdates, onOpenAllTabs,
   activeTabElRef,
 }: PaneBarProps) {
-  const { links: tailnetLinks } = useTailnetRemote();
+  const tabsScroll = useSyncExternalStore(subscribeSettings, () => getSettings().tabsScroll);
   // Harbor tabs: the docked active-tab shape is a single element that glides
   // between tabs, staying fused with the editor surface below, instead of the
   // .tab-active styling teleporting. We measure the active tab (via the ref the
@@ -544,7 +487,7 @@ function PaneBarImpl({
           tabsRowRef.current = el;
           stripRef.current = el;
         }}
-        className={`tabs tabs-harbor ${visibleActiveSection !== "tabs" ? "pane-section-dim" : ""}`}
+        className={`tabs tabs-harbor ${tabsScroll ? "" : "tabs-fit"} ${visibleActiveSection !== "tabs" ? "pane-section-dim" : ""}`}
       >
         {blob && (
           <span
@@ -612,41 +555,45 @@ function PaneBarImpl({
                 </>
               )}
               {group.shown.map((tab) => {
-                const link = tab.type === "terminal" ? tailnetLinkOf(tab, tailnetLinks) : undefined;
                 return (
                 <Fragment key={tab.id}>
                 <div
                   data-flip-id={tab.id}
                   ref={tab.id === activeTabId ? (activeTabElRef as React.RefObject<HTMLDivElement>) : undefined}
                   className={`tab ${isNewTab(tab.id) ? "tab-new" : ""} ${tab.id === activeTabId ? "tab-active" : ""} ${
-                    tab.type === "chat" && (tab.unread || (tabUnread?.(tab) ?? 0) > 0) ? "tab-unread" : ""
+                    ""
                   } ${tab.type !== "terminal" ? "tab-doc" : isAgentTab(tab) ? "tab-agent" : ""} ${
                     tab.type === "terminal" && (tab.multiplexCount ?? 0) > 1 ? "tab-multiplexed" : ""
                   } ${tab.id === flashTabId ? "tab-flash" : ""} ${
                     tab.id === stripDrag.dragId ? "tab-dragging" : ""
                   } ${
                     tab.type === "terminal" && tabMemoryWarning?.(tab) ? "tab-memory-warning" : ""
-                  } ${tab.type === "terminal" && tab.machine && tab.machine !== "local" ? "tab-remote" : ""} ${
-                    link ? "tab-tailnet" : ""
                   }`}
                   {...stripDrag.itemProps(tab.id)}
                   onMouseEnter={(e) => armHoverPreview(tab, e.currentTarget)}
                   onMouseLeave={cancelHoverPreview}
-                  onMouseDown={cancelHoverPreview}
+                  onMouseDown={(e) => {
+                    cancelHoverPreview();
+                    // O botão do meio entra no modo de autoscroll no Linux;
+                    // aqui ele só fecha a aba (no auxclick, ao soltar).
+                    if (e.button === 1) e.preventDefault();
+                  }}
+                  onAuxClick={(e) => {
+                    if (e.button !== 1) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    cancelHoverPreview();
+                    onCloseTab(tab.id);
+                  }}
                   onClick={(e) => {
                     cancelHoverPreview();
                     onSelectTab(tab.id, e.detail);
                   }}
                   onContextMenu={(e) => onTabContextMenu(e, tab)}
-                  aria-label={link ? remoteTabTitle(link.machine, tabTitle(tab)) : tabTitle(tab)}
+                  aria-label={tabTitle(tab)}
                 >
                   {tab.type === "terminal" ? (
                     <>
-                      {link && (
-                        <span className="tab-tailnet-glyph" title={`Terminal on ${link.machine}, over Tailscale`}>
-                          <LinkIcon size={11} />
-                        </span>
-                      )}
                       {Boolean(tab.multiplexCount && tab.multiplexCount > 1) && (
                         <span className="tab-multiplex-icon" aria-hidden>▦</span>
                       )}
@@ -656,11 +603,6 @@ function PaneBarImpl({
                         }`}
                         aria-hidden
                       />
-                      {tab.machine && tab.machine !== "local" && (
-                        <span className="tab-machine" title={`Running on ${tab.machineName ?? "another workspace"}`}>
-                          {tab.machineName ?? "WS"}
-                        </span>
-                      )}
                     </>
                   ) : tab.type === "pr" ? (
                     <PullRequestIcon size={12} className="tab-pr-icon" />
@@ -672,14 +614,8 @@ function PaneBarImpl({
                     <GitBranchIcon size={12} className="tab-branch-icon" />
                   ) : tab.type === "agent" ? (
                     <AgentIcon id={tab.agent} size={12} className="tab-branch-icon" />
-                  ) : tab.type === "chat" ? (
-                    <TeamIcon size={12} className="tab-chat-icon" />
-                  ) : tab.type === "collab" ? (
-                    <TeamIcon size={12} className="tab-collab-icon" />
                   ) : tab.type === "review" ? (
                     <PullRequestIcon size={12} className="tab-pr-icon" />
-                  ) : tab.type === "shared-project" ? (
-                    <LiveShareIcon size={12} className="tab-collab-icon" />
                   ) : tab.type === "preview" ? (
                     <GlobeIcon size={12} className="tab-preview-icon" />
                   ) : tab.type === "mcp" ? (
@@ -690,9 +626,6 @@ function PaneBarImpl({
                     <AgentsIcon size={12} className="tab-mcp-icon" />
                   ) : (
                     <>
-                      {tab.type === "file" && collabPaths.has(tab.file.path) && (
-                        <TeamIcon size={11} className="tab-collab-icon" />
-                      )}
                       {tab.type === "file" && tab.file.external != null && (
                         <span className="tab-external">●</span>
                       )}
@@ -721,9 +654,7 @@ function PaneBarImpl({
                       className="tab-title"
                       title={tab.type === "terminal" ? "Double-click or right-click to rename" : undefined}
                     >
-                      {link
-                        ? remoteTabTitle(link.machine, tabText(tab, tab.type === "terminal" && isAgentTab(tab)))
-                        : tabText(tab, tab.type === "terminal" && isAgentTab(tab))}
+                      {tabText(tab, tab.type === "terminal" && isAgentTab(tab))}
                     </span>
                   )}
                   {/* Non-default accounts only — the point is telling two
@@ -742,15 +673,6 @@ function PaneBarImpl({
                       {tab.multiplexCount}
                     </span>
                   )}
-                  {tab.type === "chat" && (tabUnread?.(tab) ?? 0) > 0 && (
-                    <span
-                      className="tab-unread-count"
-                      title={`${tabUnread!(tab)} unread`}
-                      aria-label={`${tabUnread!(tab)} unread`}
-                    >
-                      {badgeLabel(tabUnread!(tab))}
-                    </span>
-                  )}
                   {hints.has(tab.id) && (
                     <span className="tab-hint">{hints.get(tab.id)}</span>
                   )}
@@ -762,7 +684,6 @@ function PaneBarImpl({
                     <CloseIcon size={12} />
                   </span>
                 </div>
-                {link && <TailnetLinkState link={link} onClose={() => onCloseTab(tab.id)} />}
                 </Fragment>
                 );
               })}
@@ -808,60 +729,6 @@ function PaneBarImpl({
           <Button icon title="All open tabs" onClick={onOpenAllTabs}>⌄</Button>
         )}
 
-        {/* Live-share a file */}
-        {isRelayConnectedWithPeers && activeFileKind && (
-          <div className="cli-menu-anchor">
-            <button
-              className={`btn btn-icon-text ${isSharedFile ? "btn-accent" : ""}`}
-              title="Edit this file live with a teammate"
-              onClick={() => setShareMenuOpen(!shareMenuOpen)}
-            >
-              <LiveShareIcon size={14} />
-              {isSharedFile ? "Sharing" : "Share live"}
-            </button>
-            {shareMenuOpen && (
-              <div className="cli-menu" onMouseLeave={() => setShareMenuOpen(false)}>
-                {relayMembers.map((m) => (
-                  <div key={m.id} className="cli-item" onClick={() => { setShareMenuOpen(false); onShareFile(m.id, m.name); }}>
-                    <span><TeamIcon size={15} className="cli-icon" /> {m.name}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Share whole project */}
-        {isRelayConnectedWithPeers && (
-          <div className="cli-menu-anchor">
-            <button
-              className={`btn btn-icon-text ${relayMembers.some((m) => isProjectShared(m.id)) ? "btn-accent" : ""}`}
-              title="Share this whole project live — teammates open any file to edit together"
-              onClick={() => setShareProjectMenuOpen(!shareProjectMenuOpen)}
-            >
-              <LiveShareIcon size={14} />
-              {relayMembers.some((m) => isProjectShared(m.id)) ? "Sharing project" : "Share project"}
-            </button>
-            {shareProjectMenuOpen && (
-              <div className="cli-menu" onMouseLeave={() => setShareProjectMenuOpen(false)}>
-                {relayMembers.map((m) => {
-                  const already = isProjectShared(m.id);
-                  return (
-                    <div
-                      key={m.id}
-                      className={`cli-item ${already ? "cli-item-done" : ""}`}
-                      onClick={() => { if (already) return; setShareProjectMenuOpen(false); onShareProject(m.id, m.name); }}
-                    >
-                      <span><TeamIcon size={15} className="cli-icon" /> {m.name}</span>
-                      {already && <span className="cli-item-tick">✓ sharing</span>}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
         {/* Preview/Source toggle for document tabs */}
         {activeFileKind && ["markdown", "html", "notebook", "sheet", "json"].includes(activeFileKind) && (
           <Button onClick={onToggleView}>
@@ -874,14 +741,25 @@ function PaneBarImpl({
           <>
             <Button icon title="Clear scrollback" onClick={onClearScrollback}>⌫</Button>
             <Button icon title="Hard reset" onClick={onHardReset}>↺</Button>
-            {onShareTerminal && (
-              <Button title="Share this terminal with your team" onClick={onShareTerminal}>
-                <TeamIcon size={14} />
-                Share
-              </Button>
-            )}
           </>
         )}
+
+        {/* Abas: encolher para caber (padrão) ou rolar de lado. */}
+        <Button
+          icon
+          title={tabsScroll ? "Ajustar abas à largura (sem scroll lateral)" : "Rolar abas lateralmente"}
+          aria-pressed={tabsScroll}
+          onClick={() => updateSettings({ tabsScroll: !tabsScroll })}
+        >
+          {/* Barras que cabem entre dois limites (ajustar) ou que passam deles (rolar). */}
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+            {tabsScroll ? (
+              <path d="M1 8h14M4 5 1 8l3 3M12 5l3 3-3 3" />
+            ) : (
+              <path d="M1.5 3v10M14.5 3v10M4 6h3.5v4H4zM8.5 6H12v4H8.5z" />
+            )}
+          </svg>
+        </Button>
 
         {/* New terminal / agent launcher */}
         <div className="cli-menu-anchor">

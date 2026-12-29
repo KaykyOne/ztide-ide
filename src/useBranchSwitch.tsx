@@ -45,8 +45,8 @@ export type SwitchTarget =
   /** A pull request's head, here, in this checkout. */
   | { kind: "pr"; number: number; branch: string }
   /** A branch in a workspace of its own. `path` defaults to the canonical
-   *  `${repo}-wt-${slug(branch)}`; `create` starts the branch from HEAD. */
-  | { kind: "workspace"; branch: string; path?: string; create?: boolean }
+   *  `${repo}-wt-${slug(branch)}`; `create` starts the branch from `base`, else HEAD. */
+  | { kind: "workspace"; branch: string; path?: string; create?: boolean; base?: string }
   /** A PR's head in a workspace of its own — reuses one already holding it,
    *  otherwise fetches the PR's head into a new one, detached. */
   | { kind: "pr-workspace"; number: number; branch: string; path?: string };
@@ -453,7 +453,7 @@ export function BranchSwitchProvider({
                 created: false,
               };
             const path = t.path ?? workspacePath(repo, t.branch);
-            const out = await ipc.gitWorktreeAdd(repo, path, t.branch, t.create ?? false);
+            const out = await ipc.gitWorktreeAdd(repo, path, t.branch, t.create ?? false, t.base);
             if (out.kind === "switched") await ipc.workspaceAdd(path).catch(() => {});
             return {
               outcome: out,

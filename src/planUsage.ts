@@ -78,6 +78,7 @@ export function planLabel(plan: PlanUsage): string | null {
     default_claude_max_20x: "Max (20x)",
     default_claude_max_5x: "Max (5x)",
     default_claude_pro: "Pro",
+    default_claude_ai: "Claude.ai",
     claude_max_20x: "Max (20x)",
     claude_max_5x: "Max (5x)",
     max_20x: "Max (20x)",
@@ -137,5 +138,59 @@ export function chipLabel(plan: PlanUsage | null, now = Date.now()): string {
   return [...plan.windows]
     .sort((a, b) => Number(reset(a)) - Number(reset(b)) || b.used_percent - a.used_percent)
     .map((w) => `${w.label} ${reset(w) ? "--" : `${Math.round(w.used_percent)}%`}`)
+    .join(" · ");
+}
+
+/** What is used of a window now: a window whose reset time has passed started
+ *  over, and nothing has been read since, so its old percentage is not true. */
+export function usedNow(w: PlanWindow, now = Date.now()): number | null {
+  if (w.resets_at && w.resets_at <= Math.floor(now / 1000)) return null;
+  return w.used_percent;
+}
+
+/** "5 horas", "7 dias": the window as a person says it. */
+export function windowName(label: string): string {
+  const m = /^(\d+)([mhd])$/.exec(label);
+  if (!m) return label;
+  const n = Number(m[1]);
+  const unit = { m: ["minuto", "minutos"], h: ["hora", "horas"], d: ["dia", "dias"] }[m[2] as "m" | "h" | "d"];
+  return `${n} ${unit[n === 1 ? 0 : 1]}`;
+}
+
+/** "renova em 2h 49m", "renova em 5d 3h"; null without a reset time. */
+export function renewsIn(w: PlanWindow, now = Date.now()): string | null {
+  if (!w.resets_at) return null;
+  const secs = w.resets_at - Math.floor(now / 1000);
+  if (secs <= 0) return "já renovou";
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  if (h >= 24) return `renova em ${Math.floor(h / 24)}d ${h % 24}h`;
+  return h > 0 ? `renova em ${h}h ${m}m` : `renova em ${m}m`;
+}
+
+/** "agora há pouco", "há 25 min", "há 3 h", "há 2 dias". */
+export function readAgo(observed: number, now = Date.now()): string {
+  const mins = Math.floor((Math.floor(now / 1000) - observed) / 60);
+  if (mins < 2) return "agora há pouco";
+  if (mins < 60) return `há ${mins} min`;
+  const h = Math.floor(mins / 60);
+  return h < 24 ? `há ${h} h` : `há ${Math.floor(h / 24)} dias`;
+}
+
+/** The bar's summary: each agent's most used window, "Claude 33% · Codex 3%".
+ *  One reading per agent, the selected account's when it has one. */
+export function usageSummary(
+  plans: PlanUsage[],
+  nameOf: (agent: string) => string,
+  profile = "default",
+  now = Date.now(),
+): string {
+  const agents = [...new Set(plans.map((p) => p.agent))];
+  return agents
+    .map((agent) => {
+      const plan = planFor(plans, agent, profile) ?? plans.find((p) => p.agent === agent)!;
+      const used = plan.windows.map((w) => usedNow(w, now) ?? 0);
+      return `${nameOf(agent)} ${Math.round(Math.max(0, ...used))}%`;
+    })
     .join(" · ");
 }

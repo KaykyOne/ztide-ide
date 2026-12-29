@@ -1,5 +1,20 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "app": {
+    "windows": [
+      {
+        "title": "ztide",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 800,
+        "minHeight": 500,
+        "resizable": true,
+        "fullscreen": false,
+        "backgroundThrottling": "disabled",
+        "decorations": false
+      }
+    ]
+  },
   "bundle": {
     "fileAssociations": [
       { "name": "Plain text", "ext": ["txt", "log"], "mimeType": "text/plain" },

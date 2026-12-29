@@ -441,3 +441,8 @@
     font-size: 26px;
   }
 }
+
+/* Beside the window's own buttons where ztide draws them, not under them. */
+.ob-top:has(> .window-controls) .ob-skip {
+  right: 138px;
+}

@@ -47,9 +47,9 @@ export interface GitStatusResult {
  */
 export interface FileTreeFs {
   readDir(path: string): Promise<DirEntry[]>;
-  gitStatus?(root: string): Promise<GitStatusResult>;
+  gitStatus?(root: string, revision?: number): Promise<GitStatusResult>;
   onFsChange?(cb: (e: { paths: string[]; overflow?: boolean }) => void): Promise<() => void>;
-  onGitChange?(cb: () => void): Promise<() => void>;
+  onGitChange?(cb: (event: { root: string; revision?: number }) => void): Promise<() => void>;
   createFile?(path: string): Promise<unknown>;
   createDir?(path: string): Promise<unknown>;
   rename?(from: string, to: string): Promise<unknown>;
@@ -104,6 +104,7 @@ interface FileTreeProps {
   hideRootHeader?: boolean;
   /** Explicit refresh without losing expanded folders or selection. */
   refreshRevision?: number;
+  visible?: boolean;
   /** The filesystem behind this tree: local disk on the desktop, a WebSocket
    *  RPC in the portal, a relayed snapshot for a shared project. */
   fs: FileTreeFs;
@@ -188,6 +189,7 @@ export function FileTree({
   onNotice,
   hideRootHeader,
   refreshRevision,
+  visible = true,
   fs,
   readDir,
   iconUrl,
@@ -206,6 +208,8 @@ export function FileTree({
     path: string;
     name: string;
     isDir: boolean;
+    /** Exclusão em lote: todos os caminhos selecionados. */
+    paths?: string[];
   } | null>(null);
   // autoFocus loses the race when this dialog mounts while the context menu is
   // still unmounting, which left Enter going nowhere and no way to submit.
@@ -270,6 +274,10 @@ export function FileTree({
   // it must not open anything. Null until the list is focused.
   const [cursor, setCursor] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  // Seleção múltipla, como no explorer: Ctrl/Cmd alterna, Shift pega o
+  // intervalo entre a âncora e a linha clicada, na ordem visual (`flat`).
+  const [selection, setSelection] = useState<ReadonlySet<string>>(() => new Set());
+  const anchorRef = useRef<string | null>(null);
 
   // Every visible line top-to-bottom, flattened from the same lazy `dirs`
   // state — a folder that hasn't been expanded contributes nothing (its
@@ -316,9 +324,66 @@ export function FileTree({
   );
   const rowsRef = useRef<HTMLDivElement | null>(null);
 
-  const loadGit = useCallback(async (root: string) => {
+  /** Os caminhos de `flat` entre `a` e `b`, inclusive, na ordem da tela. */
+  const rangeBetween = useCallback(
+    (a: string, b: string): string[] => {
+      const i = flat.findIndex((r) => r.path === a);
+      const j = flat.findIndex((r) => r.path === b);
+      if (i < 0 || j < 0) return [b];
+      const [lo, hi] = i <= j ? [i, j] : [j, i];
+      return flat.slice(lo, hi + 1).map((r) => r.path);
+    },
+    [flat],
+  );
+
+  // Uma linha que sumiu (apagada, renomeada, pasta recolhida) sai da seleção.
+  useEffect(() => {
+    setSelection((prev) => {
+      if (prev.size === 0) return prev;
+      const visible = new Set(flat.map((r) => r.path));
+      const next = new Set([...prev].filter((p) => visible.has(p)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [flat]);
+
+  /** Clique numa linha com modificadores. Devolve true quando o clique foi
+   *  de seleção (não deve abrir arquivo nem expandir pasta). */
+  const selectWithModifiers = useCallback(
+    (path: string, e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
+      const toggle = e.ctrlKey || e.metaKey;
+      if (e.shiftKey) {
+        const anchor = anchorRef.current ?? cursor ?? selectedPath ?? path;
+        const range = rangeBetween(anchor, path);
+        setSelection((prev) => new Set(toggle ? [...prev, ...range] : range));
+        if (anchorRef.current == null) anchorRef.current = anchor;
+        return true;
+      }
+      if (toggle) {
+        setSelection((prev) => {
+          const next = new Set(prev);
+          // O arquivo aberto conta como selecionado quando a seleção começa.
+          if (next.size === 0 && selectedPath && selectedPath !== path) next.add(selectedPath);
+          if (next.has(path)) next.delete(path);
+          else next.add(path);
+          return next;
+        });
+        anchorRef.current = path;
+        return true;
+      }
+      setSelection(new Set([path]));
+      anchorRef.current = path;
+      return false;
+    },
+    [cursor, selectedPath, rangeBetween],
+  );
+
+  const latestGitRead = useRef(new Map<string, symbol>());
+  const loadGit = useCallback(async (root: string, revision?: number) => {
+    const read = Symbol();
+    latestGitRead.current.set(root, read);
     try {
-      const status = await fsRef.current.gitStatus?.(root);
+      const status = await fsRef.current.gitStatus?.(root, revision);
+      if (latestGitRead.current.get(root) !== read) return;
       if (!status) return;
       if (!status.is_repo) return;
       const info: GitInfo = { ignored: [], untracked: [], modified: new Set() };
@@ -330,6 +395,8 @@ export function FileTree({
       setGit((prev) => ({ ...prev, [root]: info }));
     } catch {
       // git not available or not a repo — plain tree
+    } finally {
+      if (latestGitRead.current.get(root) === read) latestGitRead.current.delete(root);
     }
   }, []);
 
@@ -449,6 +516,19 @@ export function FileTree({
 
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        e.stopPropagation();
+        setSelection(new Set(flat.map((r) => r.path)));
+        return;
+      }
+      if (e.key === "Escape" && selection.size > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        setSelection(new Set());
+        anchorRef.current = null;
+        return;
+      }
       const keys = [
         "ArrowDown",
         "ArrowUp",
@@ -469,6 +549,18 @@ export function FileTree({
 
       const i = flat.findIndex((r) => r.path === cursor);
       const cur = i >= 0 ? flat[i] : null;
+
+      // Shift + seta: estende a seleção a partir da âncora.
+      if (e.shiftKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        const target =
+          e.key === "ArrowDown"
+            ? flat[Math.min(flat.length - 1, i + 1)].path
+            : flat[i <= 0 ? 0 : i - 1].path;
+        const anchor = anchorRef.current ?? cursor ?? target;
+        anchorRef.current = anchor;
+        setSelection(new Set(rangeBetween(anchor, target)));
+        return moveCursor(target);
+      }
 
       if (e.key === "ArrowDown")
         return moveCursor(flat[Math.min(flat.length - 1, i + 1)].path);
@@ -495,26 +587,24 @@ export function FileTree({
       if (cur.isDir) toggleDir(cur.path);
       else onOpenFile(cur.path);
     },
-    [flat, cursor, moveCursor, toggleDir, onOpenFile],
+    [flat, cursor, moveCursor, toggleDir, onOpenFile, selection, rangeBetween],
   );
 
-  // Auto-expand roots on first appearance + load their git status.
+  // Auto-expand roots on first appearance.
   useEffect(() => {
     for (const root of roots) {
       if (!dirsRef.current[root]) {
         toggleDir(root);
-        if (!readOnly) void loadGit(root);
       }
     }
-  }, [roots, toggleDir, loadGit, readOnly]);
+  }, [roots, toggleDir]);
 
   useEffect(() => {
     if (refreshRevision === undefined) return;
     for (const [dir, state] of Object.entries(dirsRef.current)) {
       if (state.entries) void loadDir(dir);
     }
-    for (const root of roots) void loadGit(root);
-  }, [refreshRevision, loadDir, loadGit]);
+  }, [refreshRevision, loadDir]);
 
   // Refresh loaded directories touched by external changes (debounced). A
   // shared project isn't on this disk, so there is nothing local to watch.
@@ -536,19 +626,36 @@ export function FileTree({
         pending = new Set();
       }, 300);
     });
+    return () => {
+      clearTimeout(timer);
+      void unlisten?.then((fn) => fn());
+    };
+  }, [loadDir, readOnly]);
+
+  const rootsKey = roots.join("\n");
+  useEffect(() => {
+    if (!visible || readOnly) return;
+    let cancelled = false;
+    for (const root of roots) void loadGit(root);
     // Row colouring follows git, not the fs: a commit or a stash made in a
     // terminal changes what is modified without touching a single file, and
     // used to leave the tree showing yesterday's dirty rows until something
     // else happened to be saved. This event covers both, already debounced.
-    const gitSub = fsRef.current.onGitChange?.(() => {
-      for (const root of roots) void loadGit(root);
+    const gitSub = fsRef.current.onGitChange?.((event) => {
+      if (cancelled) return;
+      const changed = event.root.replaceAll("\\", "/").replace(/\/+$/, "");
+      for (const root of roots) {
+        const path = root.replaceAll("\\", "/").replace(/\/+$/, "");
+        if (path === changed || path.startsWith(changed + "/") || changed.startsWith(path + "/"))
+          void loadGit(root, event.revision);
+      }
     });
     return () => {
-      clearTimeout(timer);
-      void unlisten?.then((fn) => fn());
+      cancelled = true;
       void gitSub?.then((fn) => fn());
     };
-  }, [loadDir, readOnly]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rootsKey, visible, readOnly, refreshRevision, loadGit]);
 
   // ---------- context menu ----------
 
@@ -631,6 +738,45 @@ export function FileTree({
     ];
   };
 
+  /** Menu para várias linhas selecionadas de uma vez. */
+  const itemsForSelection = (paths: string[]): MenuItem[] => {
+    const files = paths.filter((p) => !flat.find((r) => r.path === p)?.isDir);
+    const rel = (p: string) => {
+      const root = roots.find((r) => p.startsWith(r + "/"));
+      return root ? p.slice(root.length + 1) : p;
+    };
+    return [
+      ...(files.length > 0
+        ? [{
+            label: `Open ${files.length} File${files.length > 1 ? "s" : ""}`,
+            onClick: () => files.forEach((p) => onOpenFile(p)),
+          }]
+        : []),
+      { separator: true, label: "" },
+      {
+        label: "Copy Paths",
+        onClick: () => void navigator.clipboard.writeText(paths.join("\n")).catch(() => {}),
+      },
+      {
+        label: "Copy Relative Paths",
+        onClick: () =>
+          void navigator.clipboard.writeText(paths.map(rel).join("\n")).catch(() => {}),
+      },
+      { separator: true, label: "" },
+      {
+        label: `Move ${paths.length} Items to Trash`,
+        danger: true,
+        onClick: () =>
+          setConfirmDelete({
+            path: paths[0],
+            name: `${paths.length} items`,
+            isDir: false,
+            paths,
+          }),
+      },
+    ];
+  };
+
   /** Right-clicking blank space acts on the directory you are looking at. */
   const emptyItems = (dir: string): MenuItem[] => [
     {
@@ -651,6 +797,9 @@ export function FileTree({
     { label: "Refresh", onClick: () => void loadDir(dir) },
   ];
 
+  // Uma linha só selecionada é o clique normal: o visual continua o de antes
+  // (arquivo aberto destacado). O destaque de seleção aparece a partir de 2.
+  const multi = selection.size > 1;
   const renderItem = (item: TreeItem) => {
     if (item.kind === "loading") {
       return (
@@ -698,23 +847,39 @@ export function FileTree({
         data-tree-path={item.path}
         id={rowId(item.path)}
         role="treeitem"
-        aria-selected={item.path === cursor}
+        aria-selected={(multi && selection.has(item.path)) || item.path === cursor}
         aria-expanded={item.isDir ? expanded : undefined}
         aria-busy={!item.isDir && item.path === openingPath ? true : undefined}
         className={`tree-row ${changedPaths.has(item.path) ? "tree-changed" : ""} ${
-          !item.isDir && item.path === selectedPath ? "tree-row-selected" : ""
+          (!item.isDir && item.path === selectedPath) || (multi && selection.has(item.path))
+            ? "tree-row-selected"
+            : ""
         } ${item.path === cursor ? "tree-row-cursor" : ""} ${
           !item.isDir && item.path === openingPath ? "tree-row-opening" : ""
         } ${gitClass(item.path, item.isDir)}`}
-        onClick={() => {
+        onMouseDown={(e) => {
+          // Shift+clique selecionaria o texto das linhas no meio.
+          if (e.shiftKey) e.preventDefault();
+        }}
+        onClick={(e) => {
           // Keep mouse and keyboard in agreement: a click parks the cursor
           // where you clicked, so arrowing continues from there.
           setCursor(item.path);
+          if (selectWithModifiers(item.path, e)) return;
           if (item.isDir) toggleDir(item.path);
           else onOpenFile(item.path);
         }}
         onContextMenu={(e) => {
-          if (!readOnly) open(e, itemsFor(item.path, item.isDir, item.name));
+          if (readOnly) return;
+          // Clique direito dentro de uma seleção múltipla age sobre ela toda;
+          // fora dela, seleciona só a linha (como no explorer).
+          if (selection.size > 1 && selection.has(item.path)) {
+            open(e, itemsForSelection(flat.filter((r) => selection.has(r.path)).map((r) => r.path)));
+            return;
+          }
+          setSelection(new Set([item.path]));
+          anchorRef.current = item.path;
+          open(e, itemsFor(item.path, item.isDir, item.name));
         }}
       >
         {/* Ancestor guides, one per level — rows are flat siblings now (the
@@ -754,6 +919,7 @@ export function FileTree({
       className="file-tree"
       tabIndex={0}
       role="tree"
+      aria-multiselectable="true"
       aria-label={`${roots[0]?.split("/").pop() ?? "Project"} files`}
       // Focus stays on the container; this tells assistive tech which row the
       // cursor is on, so arrowing announces the row it lands on.
@@ -822,11 +988,13 @@ export function FileTree({
           variant="danger"
           title={`Move ${confirmDelete.name} to the Trash?`}
           body={
-            confirmDelete.isDir
+            confirmDelete.paths
+              ? "Everything selected goes to the Trash. You can restore it from there."
+              : confirmDelete.isDir
               ? "The folder and everything in it goes to the Trash. You can restore it from there."
               : "It goes to the Trash — you can restore it from there."
           }
-          meta={confirmDelete.path}
+          meta={confirmDelete.paths ? confirmDelete.paths.join("\n") : confirmDelete.path}
           dismissLabel="Cancel"
           onDismiss={() => setConfirmDelete(null)}
           actions={[
@@ -834,8 +1002,21 @@ export function FileTree({
               label: "Move to Trash",
               primary: true,
               onClick: () => {
-                const { path } = confirmDelete;
+                const { path, paths } = confirmDelete;
                 setConfirmDelete(null);
+                if (paths) {
+                  // Filhos de uma pasta que também vai para a lixeira já vão com ela.
+                  const top = paths.filter(
+                    (p) => !paths.some((q) => q !== p && p.startsWith(q + "/")),
+                  );
+                  setSelection(new Set());
+                  void (async () => {
+                    for (const p of top) {
+                      await run("Delete", () => fs.trash!(p), p.slice(0, p.lastIndexOf("/")));
+                    }
+                  })();
+                  return;
+                }
                 void run(
                   "Delete",
                   () => fs.trash!(path),

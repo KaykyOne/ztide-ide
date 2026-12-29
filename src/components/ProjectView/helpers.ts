@@ -1,5 +1,5 @@
+import type { AgentEventEntry, OpenFile, Notify } from "../../types";
 import type * as ipc from "../../ipc";
-import type { AgentEventEntry, OpenFile, Notify, RelayHandle } from "../../types";
 import type { ReviewPayload } from "../ReviewView";
 import type { PreviewAnnotation, PreviewShot } from "../../preview";
 import type { DeviceAnnotation } from "../../android";
@@ -22,7 +22,7 @@ export type SideTab =
   | "notes"
   | "research"
   | "agents"
-  | "team"
+  | "devbrain"
   | "tools"
   /** Retired: read from older snapshots and links, never shown. */
   | "outcomes"
@@ -31,6 +31,10 @@ export type SideTab =
 export interface TermSubTab extends TabNames {
   id: string;
   type: "terminal";
+  /** No painel de terminal de baixo (Ctrl+J) em vez de aba na área de edição. */
+  dock?: "panel";
+  /** Grupo do painel: terminais do mesmo grupo aparecem lado a lado. */
+  panelGroup?: string;
   /** Pinned: stays at the front of the strip whatever the agent is doing. */
   pinned?: boolean;
   /** Settled: finished work, put away in the collapsed Settled group. A new
@@ -41,22 +45,6 @@ export interface TermSubTab extends TabNames {
    *  whenever the work changes. */
   description?: string;
   ptyId: number | null;
-  /** The machine this terminal runs on, when it is not the window's primary one
-   *  (multi-host, docs/multi-host-design.md). Absent means the primary. */
-  machine?: string;
-  /** When this terminal was started on that machine (ms). A session digest read
-   *  from the machine only belongs to this tab if it was written after this. */
-  launchedAt?: number;
-  /** A terminal that ran on another machine before the project slept. Nothing is
-   *  connected until the person asks; then it reattaches to this session (the id
-   *  on that machine) if it is still running. */
-  reconnect?: { sessionId: number };
-  /** Shown because "All workspaces" is on: the machine's own live terminal, not
-   *  something this window started. Closing it lets go of it without killing the
-   *  session, and it is not part of the project's saved snapshot. */
-  viaAll?: boolean;
-  /** The workspace's name, for the strip's machine badge. */
-  machineName?: string;
   /** The backend lifetime, independent of output-stream attachment epochs. */
   sessionGeneration?: number;
   /** When set, this tab attaches to an already-running headless PTY (spawned
@@ -262,6 +250,12 @@ export interface TaskHistorySubTab {
   focus?: { runId: string; nonce: number };
 }
 
+/** How much of each agent's plan is used (UsageView). One per project. */
+export interface UsageSubTab {
+  id: string;
+  type: "usage";
+}
+
 /** Repository-defined automations and their durable execution history. */
 export interface WorkflowsSubTab {
   id: string;
@@ -298,37 +292,6 @@ export interface ClaimSubTab {
   type: "claim";
   claimId: string;
   claim: ipc.AgentClaim;
-}
-
-export interface ChatSubTab {
-  accountConversation?: import("../AccountChatView").AccountConversation;
-  id: string;
-  type: "chat";
-  /** Relay member id for a DM; null for the everyone channel. */
-  peer: string | null;
-  name: string;
-  /** A message arrived while the tab wasn't in front. */
-  unread?: boolean;
-}
-
-/** A file someone else owns, live. Distinct from FileSubTab because it has no
- *  path — that is the point, see docs/collab-editing.md §5. */
-export interface CollabSubTab {
-  id: string;
-  type: "collab";
-  doc: string;
-  name: string;
-  ownerName: string;
-}
-
-/** A whole project someone else shared, live: a browsable tree of their files,
- *  each opened on demand into a CollabSubTab. */
-export interface SharedProjectSubTab {
-  id: string;
-  type: "shared-project";
-  doc: string;
-  name: string;
-  ownerName: string;
 }
 
 /** An embedded browser onto a locally running server, with annotate mode.
@@ -375,8 +338,6 @@ export interface DeviceSubTab {
 }
 
 export type SubTab =
-  | CollabSubTab
-  | SharedProjectSubTab
   | PreviewSubTab
   | DeviceSubTab
   | TermSubTab
@@ -396,10 +357,10 @@ export type SubTab =
   | IssuesListSubTab
   | TaskHistorySubTab
   | WorkflowsSubTab
+  | UsageSubTab
   | InstructionsSubTab
   | McpSubTab
-  | ClaimSubTab
-  | ChatSubTab;
+  | ClaimSubTab;
 
 /** Filesystem context carried by the focused tab. */
 export function tabContextPath(tab: SubTab | null | undefined): string | null {
@@ -497,6 +458,12 @@ export function tabPrefs(): { grouped: boolean; idleDelayMs: number } {
   };
 }
 
+const SIDEBAR_OPEN_KEY = "canopy:sidebar-open";
+/** Whether the side panel was left open. Open until the user says otherwise. */
+export const sidebarWasOpen = () => localStorage.getItem(SIDEBAR_OPEN_KEY) !== "0";
+export const rememberSidebarOpen = (open: boolean) =>
+  localStorage.setItem(SIDEBAR_OPEN_KEY, open ? "1" : "0");
+
 /** The side panel's three behaviour settings, read together — they're one
  *  decision about one panel, and reading them in three places invites two of
  *  them to disagree about which render they came from. */
@@ -506,6 +473,7 @@ export function sidebarPrefs() {
     hover: s.sidebarHover,
     clickOutsideCloses: s.sidebarClickOutsideCloses,
     overlay: s.sidebarOverlay,
+    projectList: s.projectListOpen,
   };
 }
 
@@ -530,8 +498,6 @@ export interface ProjectViewProps {
   onEdit: () => void;
   onNotice: Notify;
   onShareContext: (on: boolean) => void;
-  /** Record that this project is also on another machine (teleport). */
-  onLinkProject?: (env: string, id: string) => void;
   /** Persist this project's custom tasks — they live on the project record, so
    *  writing one is a workspace save. */
   onSaveCustomTasks: (tasks: import("../../microTasks").CustomMicroTask[]) => void;
@@ -545,8 +511,6 @@ export interface ProjectViewProps {
   ) => Promise<boolean>;
   /** Persist one complete agent-proposed setup atomically. */
   onPersistVibeSetup: (project: Project) => Promise<boolean>;
-  /** App-wide team relay — same handle in every project. */
-  relay: RelayHandle;
   /** A hibernated workspace to rebuild, handed over when the user wakes the
    *  project. Null in the ordinary case. The frost stays on screen (App renders
    *  it above this view) until `onRestored` fires. */
@@ -554,9 +518,6 @@ export interface ProjectViewProps {
   /** Progress of that rebuild, so the wake screen can tick the steps off. */
   onRestoreStep?: (done: number, total: number, label: string) => void;
   onRestored?: () => void;
-  /** "All workspaces": the other machines' live terminals that belong to this
-   *  project (environments/allProjects.ts). Undefined while the mode is off. */
-  allSessions?: import("../../environments/allProjects").ForeignSession[];
 }
 
 export type VibeTargetResolution =
@@ -611,7 +572,7 @@ export function matchesVibeRun(
  *  commands (`purpose: "setup"`) and the runs already on the rail.
  *
  *  Starting a server into a checkout its setup never prepared hands a
- *  non-engineer a stack trace for a problem Canopy already knew how to
+ *  non-engineer a stack trace for a problem ztide already knew how to
  *  prevent — the survey found the install command; it has to run first.
  *
  *  `started` is the auto-start ledger: a setup with no tab whose start IS
@@ -737,6 +698,8 @@ export function describeTab(tab: SubTab | undefined) {
       return { kind: "task-history", label: "Completed tasks" };
     case "workflows":
       return { kind: "workflows", label: "Workflows" };
+    case "usage":
+      return { kind: "usage", label: "Uso" };
     case "instructions":
       return { kind: "instructions", label: "Agent instructions" };
     case "mcp":
@@ -793,10 +756,6 @@ export function tabDisplayLabel(t: SubTab): string {
       return `${t.agent} · ${
         t.digest?.branch ?? (basename(t.cwd) || t.agent)
       }`;
-    case "chat":
-      return t.name;
-    case "collab":
-      return t.name;
     case "review":
       return t.review.title;
     case "agents":
@@ -813,14 +772,14 @@ export function tabDisplayLabel(t: SubTab): string {
       return "Completed tasks";
     case "workflows":
       return "Workflows";
+    case "usage":
+      return "Uso";
     case "instructions":
       return "Agent instructions";
     case "mcp":
       return t.server.name;
     case "claim":
       return claimLabel(t.claim);
-    case "shared-project":
-      return t.name;
     case "preview":
       return previewLabel(t.url);
     case "device":

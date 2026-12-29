@@ -320,6 +320,7 @@ describe("a workspace of its own", () => {
       "/repo-wt-feat-x",
       "feat/x",
       true,
+      undefined,
     );
     expect(ipc.workspaceAdd).toHaveBeenCalledWith("/repo-wt-feat-x");
     expect(box.result).toMatchObject({

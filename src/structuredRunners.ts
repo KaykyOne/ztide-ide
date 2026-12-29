@@ -80,6 +80,10 @@ export interface StructuredRunner {
    *  whose `args` expect the prompt on stdin. A oneshot-tier runner without
    *  this gets `args(...)` plus the prompt (see `brainArgs`). */
   oneshotArgs?(o: StructuredRunnerLaunch, prompt: string): string[];
+  /** Complete argv for a planner: reads the project and the listed MCP tools,
+   *  changes nothing, and ends with the plan as its answer. Absent = the
+   *  read-only one-shot (`brainArgs`) already does that. */
+  planArgs?(o: StructuredRunnerLaunch, prompt: string): string[];
   /** Complete argv that resumes session `o.policy.sessionId` headlessly and
    *  runs `command` (the harness's compaction command and its instructions,
    *  harness.ts HARNESS_COMPACT_COMMAND) as its one message, then exits.
@@ -140,7 +144,7 @@ const codexMode = (authority: StructuredRunnerAuthority): string =>
  *  `-s/--sandbox <read-only|workspace-write|danger-full-access>`, verified
  *  against `codex exec --help` (0.147.0 on 2026-08-09; 0.162.1 on 2026-10-26). Never the third value,
  *  and never
- *  `--dangerously-bypass-approvals-and-sandbox`: a task Canopy launched
+ *  `--dangerously-bypass-approvals-and-sandbox`: a task ztide launched
  *  unattended is the last thing that should be running outside the sandbox. */
 type CodexSandboxPolicy = Pick<
   StructuredRunnerPolicy,
@@ -200,13 +204,13 @@ export function codexSandbox(
  *      error: unexpected argument '-s' found
  *
  *  which arrives on stderr with no JSON on stdout at all, so the turn presents
- *  as the agent dying rather than as Canopy building the wrong argv. What it
+ *  as the agent dying rather than as ztide building the wrong argv. What it
  *  does take is `-c key=value`, and the two config keys below were confirmed to
  *  exist by probing with `--strict-config` (which rejects unknown keys — an
  *  invented key was refused, these two were accepted).
  *
  *  `--strict-config` is deliberately NOT passed at launch: it would also reject
- *  unrecognised fields in the user's own ~/.codex/config.toml, which Canopy
+ *  unrecognised fields in the user's own ~/.codex/config.toml, which ztide
  *  does not control and must not fail on. It is a probe, not a runtime flag. */
 export function codexResumeSandbox(
   authority: StructuredRunnerAuthority,
@@ -307,6 +311,21 @@ export const CLAUDE_RUNNER: StructuredRunner = {
     "--",
     prompt,
   ],
+  // Unlike a brain call it keeps the person's MCP servers, since a plan needs the
+  // project's context. Manual rather than `plan` mode: that one may put the
+  // plan in a file of its own and answer with a pointer to it.
+  planArgs: (o, prompt) => [
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence",
+    ...(o.additionalDirectories ?? []).flatMap((dir) => ["--add-dir", dir]),
+    ...(o.policy.model ? ["--model", o.policy.model] : []),
+    ...claudePermissionArgs(o.policy),
+    "--",
+    prompt,
+  ],
   backgroundModel: "haiku",
   // Verified against Claude Code 2.1.311 on 2026-10-27: `/compact <text>` as
   // the final argv value of `-p --resume <id>`, stdin closed, compacts that
@@ -378,7 +397,7 @@ export const CODEX_RUNNER: StructuredRunner = {
       workspaceSandbox: true,
     },
     caveats: [
-      "No system-prompt flag; Canopy prepends the brief to each turn.",
+      "No system-prompt flag; ztide prepends the brief to each turn.",
       "No tool allow/deny flags; the OS sandbox is the enforcement boundary.",
       "Resume accepts neither -C nor --add-dir and inherits the original roots.",
     ],
@@ -425,7 +444,7 @@ export const CURSOR_RUNNER: StructuredRunner = {
     },
     caveats: [
       "No OS-backed workspace sandbox; --force grants writes subject to Cursor deny rules.",
-      "No system-prompt flag; Canopy prepends the brief to each turn.",
+      "No system-prompt flag; ztide prepends the brief to each turn.",
     ],
   },
   args: (o) => [
@@ -465,7 +484,7 @@ export const KIRO_ACP_SPEC: AcpProviderSpec = {
   authHint: "Run `kiro-cli login` in a terminal.",
   modelArg: "--model",
   agentArg: "--agent",
-  // Carries Canopy's hooks; an unknown agent name falls back to Kiro's default.
+  // Carries ztide's hooks; an unknown agent name falls back to Kiro's default.
   agentProfile: "canopy",
   trustAllArg: "--trust-all-tools",
   verification: {
@@ -480,8 +499,8 @@ export const KIRO_ACP_SPEC: AcpProviderSpec = {
       workspaceSandbox: false,
     },
     caveats: [
-      "ACP has no system-prompt field; Canopy prepends the brief to the first turn.",
-      "Canopy advertises no fs or terminal client capabilities; Kiro uses its own tools.",
+      "ACP has no system-prompt field; ztide prepends the brief to the first turn.",
+      "ztide advertises no fs or terminal client capabilities; Kiro uses its own tools.",
       "--trust-all-tools is passed only for workspace-write authority; read-only sessions are answered reject_once.",
       "Advertises loadSession; a stored session id is resumed with session/load.",
     ],
@@ -579,7 +598,7 @@ export const STRUCTURED_RUNNERS: Record<string, StructuredRunner> = {
 /** Whether this CLI can run a task that is read back off a JSON stream.
  *
  *  The question every caller actually has, asked of the capability rather than
- *  of the name. Canopy's registry holds seven CLIs and the person may have
+ *  of the name. ztide's registry holds seven CLIs and the person may have
  *  connected any of them; which ones can stream is a property of the runner
  *  written for each, not a preference, and it changes as runners are added.
  *  Callers that named `claude` directly were not choosing Claude — they were

@@ -64,6 +64,29 @@ describe("GhosttyTerminal", () => {
     split.dispose();
   });
 
+  it("cancels hidden frames, keeps parsing, and schedules a repaint when shown", async () => {
+    const { term, host } = opened();
+    const view = host.ownerDocument.defaultView!;
+    const cancel = vi.spyOn(view, "cancelAnimationFrame");
+    const request = vi.spyOn(view, "requestAnimationFrame");
+    try {
+      term.refresh();
+      term.setRenderVisible(false);
+      expect(cancel).toHaveBeenCalled();
+      request.mockClear();
+      await parsed(term, "still parsing");
+      expect(screenText(term)[0]).toBe("still parsing");
+      expect(request).not.toHaveBeenCalled();
+      term.setRenderVisible(true);
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally {
+      term.dispose();
+      host.remove();
+      cancel.mockRestore();
+      request.mockRestore();
+    }
+  });
+
   it("sends the engine's answers back as input", async () => {
     const term = new GhosttyTerminal({ cols: 20, rows: 4 });
     const sent: string[] = [];

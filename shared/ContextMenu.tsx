@@ -22,6 +22,8 @@ export interface MenuItem {
    *  choice has its own list ("New agent ▸" → every installed CLI) and
    *  flattening it would bury the common case under the rare one. */
   submenu?: MenuItem[];
+  /** Item liga/desliga: mostra um ✓ antes do label quando true. */
+  checked?: boolean;
 }
 
 /** Turns a menu into a list you can search, for the case a menu is otherwise
@@ -330,11 +332,16 @@ function MenuRows({
               active === i ? "ctx-item-active" : ""
             }`}
             disabled={item.disabled}
+            role={item.checked != null ? "menuitemcheckbox" : undefined}
+            aria-checked={item.checked ?? undefined}
             onClick={() => {
               item.onClick?.();
               onClose();
             }}
           >
+            {item.checked != null && (
+              <span className="ctx-icon ctx-check" aria-hidden>{item.checked ? "✓" : ""}</span>
+            )}
             {item.icon != null && <span className="ctx-icon">{item.icon}</span>}
             <span className="ctx-label">{item.label}</span>
             {item.hint && <span className="ctx-hint">{item.hint}</span>}

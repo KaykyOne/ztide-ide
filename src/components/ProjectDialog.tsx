@@ -1,23 +1,17 @@
 // Create/edit a project: name + labeled component directories.
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import * as ipc from "../ipc";
-import { basename } from "../paths";
+import { basename, dirname } from "../paths";
 import type { Component, Project } from "../projects";
 import { newComponentId, newProjectId, newRunCommandId } from "../projects";
 import { useEscape } from "../useEscape";
 import { FilesIcon } from "./icons";
-import { Button } from "./ui";
+import { Button, Select } from "./ui";
 import { defaultLens, initialLensConfig } from "../projectLens";
-import {isRemoteHost} from "../host";
-import {Dialog} from "./Dialog";
-import {DirectoryPicker} from "../remoteExecution/DirectoryPicker";
-import { PlacementPicker } from "./PlacementPicker";
 import { ProjectIconPicker } from "./ProjectIconPicker";
 import { normalizeProjectIcon, type ProjectIcon } from "../projectIcon";
 import { readableCommand } from "../readableCommand";
-import { getProjectPreference, setProjectPreference } from "../placement/preferences";
-import { inheritPreference, type DisplayTarget, type Preference } from "../placement/types";
 
 interface ProjectDialogProps {
   existing?: Project;
@@ -27,23 +21,48 @@ interface ProjectDialogProps {
   onCancel: () => void;
 }
 
+const LAST_ACCOUNT = "ztide.clone.account";
+const LAST_DEST = "ztide.clone.dest";
+
+/** Dono do repositório na URL (`https://github.com/<dono>/x`, `git@h:<dono>/x`). */
+export function urlOwner(url: string): string | null {
+  const m = url.trim().match(/^(?:[a-z+]+:\/\/[^/]+\/|[^/:\s]+:|)([^/\s:]+)\/[^/\s]+$/i);
+  return m ? m[1] : null;
+}
+
+const inside = (path: string, folder: string) => path.startsWith(`${folder}/`) || path.startsWith(`${folder}\\`);
+
+/** The folder several directories could be replaced by: one of them that
+ *  already holds another, or the parent they all sit directly in. */
+function wholeFolder(components: Component[]): string | null {
+  const holder = components.find((c) => components.some((o) => inside(o.path, c.path)));
+  if (holder) return holder.path;
+  const parent = components.length > 1 ? dirname(components[0].path) : "";
+  return parent && components.every((c) => dirname(c.path) === parent) ? parent : null;
+}
+
+/** Their run commands come along, each still run in its own directory. */
+function joinInFolder(components: Component[], folder: string): Component[] {
+  const held = components.filter((c) => inside(c.path, folder));
+  const own = components.find((c) => c.path === folder);
+  const commands = held.flatMap((c) =>
+    (c.commands ?? []).map(({ id, name, command }) => ({
+      id,
+      name: `${c.label}: ${name}`,
+      command: `cd '${c.path.slice(folder.length + 1).replaceAll("'", "'\\''")}' && ${command}`,
+    })),
+  );
+  return [
+    {
+      ...(own ?? { id: newComponentId(), path: folder, label: basename(folder) }),
+      commands: [...(own?.commands ?? []), ...commands],
+    },
+    ...components.filter((c) => c !== own && !held.includes(c)),
+  ];
+}
+
 export function ProjectDialog({ existing, initialCloneUrl, onSave, onCancel }: ProjectDialogProps) {
   const [saving,setSaving]=useState(false);
-  const [placement, setPlacement] = useState<Preference>(() => existing ? getProjectPreference(existing.id) : inheritPreference());
-  const [placementTargets, setPlacementTargets] = useState<DisplayTarget[]>([
-    { target: { kind: "local" }, name: "This Mac", online: true },
-  ]);
-  useEffect(() => {
-    let live = true;
-    void import("../placement/gather")
-      .then(({ gatherTargetInventory }) => gatherTargetInventory())
-      .then((inventory) => {
-        if (live && inventory.targets.some((target) => target.target.kind !== "local"))
-          setPlacementTargets(inventory.targets);
-      })
-      .catch(() => {});
-    return () => { live = false; };
-  }, []);
   const [name, setName] = useState(existing?.name ?? "");
   const [icon, setIcon] = useState<ProjectIcon | undefined>(() => normalizeProjectIcon(existing?.icon));
   const [components, setComponents] = useState<Component[]>(
@@ -59,18 +78,51 @@ export function ProjectDialog({ existing, initialCloneUrl, onSave, onCancel }: P
   const [cloneOpen, setCloneOpen] = useState(!!initialCloneUrl);
   const [cloneUrl, setCloneUrl] = useState(initialCloneUrl ?? "");
   const [cloning, setCloning] = useState(false);
-  const [cloneProgress,setCloneProgress]=useState<ipc.GitCloneProgress|null>(null);
-  const [cloneCancelling,setCloneCancelling]=useState(false);
-  const pendingCloneCancel=useRef(false);
-  const [cloneParent,setCloneParent]=useState("");
   const [cloneError, setCloneError] = useState<string | null>(null);
+  const [accounts, setAccounts] = useState<ipc.GitAccount[]>([]);
+  const [accountId, setAccountId] = useState(() => localStorage.getItem(LAST_ACCOUNT) ?? "");
+  const [dest, setDest] = useState(() => localStorage.getItem(LAST_DEST) ?? "");
+  const [newFolder, setNewFolder] = useState("");
+  const account = accounts.find((a) => a.id === accountId);
 
-  const [picker,setPicker]=useState<{multiple:boolean;resolve:(value:string|string[]|null)=>void}|null>(null);
-  const chooseDirectory=(options:{directory:true;multiple:boolean;title?:string}):Promise<string|string[]|null> => isRemoteHost()
-    ? new Promise(resolve=>setPicker({multiple:options.multiple,resolve}))
-    : openDialog(options);
+  useEffect(() => {
+    if (!cloneOpen) return;
+    let live = true;
+    ipc.gitAccountsList().then(
+      (list) => live && setAccounts(list),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [cloneOpen]);
+
+  const pickAccount = (id: string) => {
+    setAccountId(id);
+    const next = accounts.find((a) => a.id === id);
+    if (next?.cloneDir) setDest(next.cloneDir);
+  };
+
+  // Colou uma URL de um dono que é uma das contas: já seleciona ela.
+  const changeUrl = (value: string) => {
+    setCloneUrl(value);
+    if (cloneError) setCloneError(null);
+    const owner = urlOwner(value)?.toLowerCase();
+    const match = owner && accounts.find((a) => a.username.toLowerCase() === owner);
+    if (match && match.id !== accountId) pickAccount(match.id);
+  };
+
+  const chooseDest = async () => {
+    const dir = await openDialog({
+      directory: true,
+      multiple: false,
+      title: "Pasta onde o repositório vai ser clonado",
+    });
+    if (typeof dir === "string") setDest(dir);
+  };
+
   const addComponent = async () => {
-    const selection = await chooseDirectory({ directory: true, multiple: true });
+    const selection = await openDialog({ directory: true, multiple: true });
     const paths = Array.isArray(selection) ? selection : selection ? [selection] : [];
     const additions = paths
       .filter((p) => !components.some((c) => c.path === p))
@@ -81,24 +133,33 @@ export function ProjectDialog({ existing, initialCloneUrl, onSave, onCancel }: P
     }
   };
 
+  const whole = wholeFolder(components);
+  const useWholeFolder = () => setComponents((prev) => joinInFolder(prev, whole!));
+
   // Clone a repo and add its working tree as a directory — same Component shape
   // the rest of the flow already consumes, so nothing downstream changes. The
   // user picks WHERE to clone (a parent folder); git makes the repo subdir.
   const cloneFromUrl = async () => {
     const url = cloneUrl.trim();
     if (!url || cloning) return;
-    const parent = await chooseDirectory({
-      directory: true,
-      multiple: false,
-      title: "Choose a folder to clone the repository into",
-    });
-    if (typeof parent !== "string") return; // cancelled the picker
+    let parent: string | null = dest.trim() || null;
+    if (!parent) {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Pasta onde o repositório vai ser clonado",
+      });
+      if (typeof picked !== "string") return; // cancelled the picker
+      parent = picked;
+      setDest(picked);
+    }
     setCloneError(null);
-    setCloning(true);setCloneParent(parent);setCloneProgress(null);setCloneCancelling(false);pendingCloneCancel.current=false;
-    let stop:(()=>void)|undefined;
+    setCloning(true);
     try {
-      if(isRemoteHost())stop=await ipc.onGitCloneProgress(p=>{if(p.url===url&&p.parent===parent){setCloneProgress(p);if(pendingCloneCancel.current){pendingCloneCancel.current=false;void ipc.gitCloneCancel(p.id).catch(e=>{setCloneError(String(e));setCloneCancelling(false);});}}});
-      const res = await ipc.gitClone(parent, url);
+      const res = await ipc.gitClone(parent, url, account?.id, newFolder.trim());
+      localStorage.setItem(LAST_ACCOUNT, account?.id ?? "");
+      if (!account?.cloneDir || account.cloneDir !== parent) localStorage.setItem(LAST_DEST, parent);
+      setNewFolder("");
       if (components.some((c) => c.path === res.path)) {
         setCloneError("That folder is already part of this project.");
         return;
@@ -112,7 +173,6 @@ export function ProjectDialog({ existing, initialCloneUrl, onSave, onCancel }: P
     } catch (e) {
       setCloneError(String(e));
     } finally {
-      stop?.();setCloneProgress(null);
       setCloning(false);
     }
   };
@@ -166,16 +226,6 @@ export function ProjectDialog({ existing, initialCloneUrl, onSave, onCancel }: P
 
   useEscape(onCancel,!cloning);
 
-  if(cloning&&isRemoteHost())return <Dialog title="Cloning repository" size="sm" body="Please wait while Git downloads the repository." meta={cloneProgress?.path??cloneParent} dismissLabel={cloneCancelling?'Cancelling…':'Cancel clone'} onDismiss={()=>{if(cloneCancelling)return;setCloneCancelling(true);if(!cloneProgress){pendingCloneCancel.current=true;return;}void ipc.gitCloneCancel(cloneProgress.id).catch(e=>{setCloneError(String(e));setCloneCancelling(false);});}}>
-    <div className="workspace-tools">
-      <p className="workspace-feedback">{cloneUrl}</p>
-      <div role="status">{cloneProgress?.stage??'Connecting to repository…'}</div>
-      <progress aria-label="Git clone progress" {...(cloneProgress?.percent!=null?{value:cloneProgress.percent,max:100}:{})}/>
-      <small>{cloneProgress?.percent!=null?`${cloneProgress.percent}% · `:''}{cloneProgress?.elapsedSeconds??0}s elapsed</small>
-      {cloneError&&<p role="alert" className="workspace-feedback error">{cloneError}</p>}
-      <small>Cancellation keeps incomplete files on the remote workspace.</small>
-    </div>
-  </Dialog>;
   return (
     <div className="modal-backdrop" onClick={onCancel}>
       <div className="modal pd-modal" onClick={(e) => e.stopPropagation()}>
@@ -261,6 +311,12 @@ export function ProjectDialog({ existing, initialCloneUrl, onSave, onCancel }: P
             </div>
           ))}
           <div className="pd-add-row">
+            {whole && (
+              <Button className="pd-add-choice" onClick={useWholeFolder}
+                title={`Replace these with the folder that holds them, so agents work across all of it\n${whole}`}>
+                Use the whole folder: {basename(whole)}
+              </Button>
+            )}
             <Button className="pd-add-choice" onClick={() => void addComponent()}>
               + Add directory…
             </Button>
@@ -282,10 +338,7 @@ export function ProjectDialog({ existing, initialCloneUrl, onSave, onCancel }: P
                   placeholder="https://github.com/user/repo.git"
                   value={cloneUrl}
                   disabled={cloning}
-                  onChange={(e) => {
-                    setCloneUrl(e.target.value);
-                    if (cloneError) setCloneError(null);
-                  }}
+                  onChange={(e) => changeUrl(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
@@ -309,6 +362,53 @@ export function ProjectDialog({ existing, initialCloneUrl, onSave, onCancel }: P
                   ✕
                 </Button>
               )}
+            </div>
+          )}
+          {cloneOpen && (
+            <div className="pd-clone-opts">
+              <label className="pd-clone-opt">
+                <span>Conta</span>
+                <Select width="full" size="sm" value={account ? accountId : ""}
+                  disabled={cloning}
+                  aria-label="Conta Git"
+                  onChange={(e) => pickAccount(e.target.value)}>
+                  <option value="">Padrão do sistema (git/ssh)</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.label}{a.username ? ` (@${a.username})` : ""}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+              <div className="pd-clone-opt">
+                <span>Destino</span>
+                <div className="pd-clone-dest">
+                  <span className="pd-dir-path" title={dest}>
+                    <bdi>{dest || "perguntar ao clonar"}</bdi>
+                  </span>
+                  <Button size="sm" disabled={cloning} onClick={() => void chooseDest()}>
+                    Escolher…
+                  </Button>
+                </div>
+              </div>
+              <label className="pd-clone-opt">
+                <span>Nova pasta</span>
+                <input
+                  className="pd-clone-folder"
+                  placeholder="opcional — ex.: clientes/acme"
+                  spellCheck={false}
+                  value={newFolder}
+                  disabled={cloning}
+                  onChange={(e) => setNewFolder(e.target.value)}
+                />
+              </label>
+              <small className="pd-clone-note">
+                {account
+                  ? `Clona via SSH com ${basename(account.sshKey)} e deixa o repositório usando ${account.label} no push, pull e nos commits.`
+                  : accounts.length
+                    ? "Sem conta: usa a configuração padrão de git/ssh da máquina."
+                    : "Cadastre suas contas GitHub em Configurações → Contas Git para escolher a chave de cada clone."}
+              </small>
             </div>
           )}
           {cloneError && <div className="pd-clone-error">{cloneError}</div>}
@@ -368,15 +468,6 @@ export function ProjectDialog({ existing, initialCloneUrl, onSave, onCancel }: P
             onChange={setIcon}
           />
         )}
-        {existing && (
-          <PlacementPicker
-            label="Run agents on"
-            value={placement}
-            onChange={setPlacement}
-            targets={placementTargets}
-            allowInherit
-          />
-        )}
         </div>
         <div className="modal-actions">
           <Button onClick={onCancel}>
@@ -387,7 +478,6 @@ export function ProjectDialog({ existing, initialCloneUrl, onSave, onCancel }: P
             onClick={async () => {
               if(saving)return;
               setSaving(true);
-              if (existing) setProjectPreference(existing.id, placement);
               try { await onSave({
                 // Spread first: this dialog only edits name/components, and the
                 // caller replaces the whole project object. Rebuilding from
@@ -417,7 +507,6 @@ export function ProjectDialog({ existing, initialCloneUrl, onSave, onCancel }: P
           </Button>
         </div>
       </div>
-    {picker && <DirectoryPicker multiple={picker.multiple} onCancel={()=>{picker.resolve(null);setPicker(null);}} onSelect={paths=>{picker.resolve(picker.multiple?paths:paths[0]);setPicker(null);}}/>}
       </div>
   );
 }

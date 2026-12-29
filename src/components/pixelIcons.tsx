@@ -153,6 +153,18 @@ export const PixelTasksIcon = pixelIcon([
   [2, 7, 1, 1],
 ]);
 
+export const PixelDevBrainIcon = pixelIcon([
+  [0, 0, 2, 2],
+  [6, 0, 2, 2],
+  [2, 2, 1, 1],
+  [5, 2, 1, 1],
+  [3, 3, 2, 2],
+  [2, 5, 1, 1],
+  [5, 5, 1, 1],
+  [0, 6, 2, 2],
+  [6, 6, 2, 2],
+]);
+
 export const PixelNotesIcon = pixelIcon([
   [6, 0, 2, 1],
   [5, 1, 3, 1],
