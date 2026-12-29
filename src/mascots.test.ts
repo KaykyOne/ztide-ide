@@ -44,9 +44,16 @@ describe("the registry", () => {
 });
 
 describe("choosing one", () => {
-  it("defaults to Ash with nothing stored", () => {
+  it("defaults to Mahoraga with nothing stored", () => {
+    expect(currentMascot()).toBe("mahoraga");
+    expect(getSettings().mascot).toBe("mahoraga");
+  });
+
+  it("moves an old settings file off Ash once, then keeps the choice", () => {
+    localStorage.setItem("canopy.settings", JSON.stringify({ mascot: "ash" }));
+    expect(currentMascot()).toBe("mahoraga");
+    updateSettings({ mascot: "ash" });
     expect(currentMascot()).toBe("ash");
-    expect(getSettings().mascot).toBe("ash");
   });
 
   it("follows the setting", () => {

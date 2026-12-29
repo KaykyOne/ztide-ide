@@ -2426,6 +2426,17 @@ export function componentForPath(
 export const SHARED_ACCOUNT_SLOTS = ["git", "claude", "codex"] as const;
 export const SHARED_ACCOUNT_PROVIDERS = {git: "github", claude: "anthropic", codex: "openai"} as const;
 
+/** The workspace without one project: its registration, its tab and the
+ *  selection leave together, so no state in between shows an empty window. */
+export function withoutProject(state: WorkspaceState, id: string): WorkspaceState {
+  const openIds = state.openIds.filter((x) => x !== id);
+  return {
+    projects: state.projects.filter((p) => p.id !== id),
+    openIds,
+    activeId: state.activeId === id ? (openIds[openIds.length - 1] ?? null) : state.activeId,
+  };
+}
+
 /** The open project order with pinned projects first, each group keeping its own
  *  order. A pinned tab never ends up behind an unpinned one, whether it was
  *  dragged there or something was opened after it. */

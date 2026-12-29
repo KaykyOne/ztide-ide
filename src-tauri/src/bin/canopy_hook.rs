@@ -4465,6 +4465,8 @@ const COMPANION_MUTATING_TOOLS: &[&str] = &[
     "canopy_browser_navigate",
     "canopy_browser_resize",
     "canopy_pr_action",
+    "canopy_edit_project",
+    "canopy_organize_projects",
 ];
 
 /// The companion's authority, applied to the tool list.
@@ -4672,6 +4674,7 @@ const DESTRUCTIVE_TOOLS: &[&str] = &[
     "canopy_message_agent",
     "canopy_mesh_send",
     "canopy_close_session",
+    "canopy_organize_projects",
 ];
 
 /// Loose but real: names the fields an agent should expect, without pinning a
@@ -4985,6 +4988,31 @@ fn companion_tool_defs() -> Vec<serde_json::Value> {
                 "project": { "type": "string", "description": "The project, by name, from canopy_workspace" },
                 "why": { "type": "string", "description": "One line the user sees explaining why you moved them" }
             }, "required": ["project"], "additionalProperties": false }
+        }),
+        serde_json::json!({
+            "name": "canopy_edit_project",
+            "description": "Rename projects or change the icon on their tabs. Put every project you are changing in one call. This changes ztide's own settings and never a file in the project. Works on closed and sleeping projects too. The answer says, per project, whether it was done.",
+            "inputSchema": { "type": "object", "properties": {
+                "changes": { "type": "array", "minItems": 1, "items": { "type": "object", "properties": {
+                    "project": { "type": "string", "description": "The project, by its current name from canopy_workspace" },
+                    "name": { "type": "string", "description": "A new name. Omit to keep it" },
+                    "icon": { "type": "string", "description": "One of: an image path inside the project (absolute or relative to a component; png, svg, webp, ico, jpeg or gif, up to 4 MB), a single emoji, \"auto\" for the favicon ztide finds itself, or \"none\". Omit to keep it" }
+                }, "required": ["project"], "additionalProperties": false } }
+            }, "required": ["changes"], "additionalProperties": false }
+        }),
+        serde_json::json!({
+            "name": "canopy_organize_projects",
+            "description": "Arrange the user's projects: open or wake, hibernate, close, pin, unpin and reorder them, all in one call. Hibernating saves the project's tabs and agent conversations to bring back later; closing does not. Both stop its terminals, servers and agents, so check canopy_workspace_agents first and leave out a project whose agent is working unless the user named it. Prefer hibernate over close. The answer says, per project, whether it was done.",
+            "inputSchema": { "type": "object", "properties": {
+                "changes": { "type": "object", "properties": {
+                    "open": { "type": "array", "items": { "type": "string" }, "description": "Projects to open, or wake if asleep, in the background" },
+                    "hibernate": { "type": "array", "items": { "type": "string" }, "description": "Open projects to put to sleep" },
+                    "close": { "type": "array", "items": { "type": "string" }, "description": "Projects to close" },
+                    "pin": { "type": "array", "items": { "type": "string" }, "description": "Projects to keep at the front of the tabs" },
+                    "unpin": { "type": "array", "items": { "type": "string" }, "description": "Projects to unpin" },
+                    "order": { "type": "array", "items": { "type": "string" }, "description": "Open projects in the order their tabs should have; unnamed ones follow, and pinned ones always come first" }
+                }, "additionalProperties": false }
+            }, "required": ["changes"], "additionalProperties": false }
         }),
         serde_json::json!({
             "name": "canopy_confirm",
@@ -5520,6 +5548,52 @@ fn device_tool_defs() -> serde_json::Value {
     ])
 }
 
+/// Every project an edit touches and what it becomes. Nothing is cut: the user
+/// is approving the whole list.
+fn describe_project_edits(args: &serde_json::Value) -> Option<String> {
+    let changes = args.get("changes")?.as_array()?;
+    let lines: Vec<String> = changes
+        .iter()
+        .map(|c| {
+            let field = |k: &str| c.get(k).and_then(|v| v.as_str());
+            let mut parts = Vec::new();
+            if let Some(name) = field("name") {
+                parts.push(format!("rename to {name}"));
+            }
+            if let Some(icon) = field("icon") {
+                parts.push(format!("icon {icon}"));
+            }
+            format!("{}: {}", field("project").unwrap_or("?"), parts.join(", "))
+        })
+        .collect();
+    Some(lines.join("; "))
+}
+
+/// What a tidy-up does, with the part that stops running work spelled out.
+fn describe_organize(args: &serde_json::Value) -> Option<String> {
+    let changes = args.get("changes")?;
+    let lines: Vec<String> = [
+        ("hibernate", "Hibernate (stops its terminals, servers and agents)"),
+        ("close", "Close (stops its terminals, servers and agents)"),
+        ("open", "Open"),
+        ("pin", "Pin"),
+        ("unpin", "Unpin"),
+        ("order", "Order"),
+    ]
+    .iter()
+    .filter_map(|(key, label)| {
+        let names: Vec<&str> = changes
+            .get(key)?
+            .as_array()?
+            .iter()
+            .filter_map(|n| n.as_str())
+            .collect();
+        (!names.is_empty()).then(|| format!("{label}: {}", names.join(", ")))
+    })
+    .collect();
+    Some(lines.join("; "))
+}
+
 /// A one-line description of what a mutating call is about to do, for the chip
 /// the user actually reads.
 ///
@@ -5543,6 +5617,8 @@ fn describe_action(name: &str, args: &serde_json::Value) -> (String, Option<Stri
             },
             arg("prompt").map(|p| p.chars().take(240).collect()),
         ),
+        "canopy_edit_project" => ("Edit projects".into(), describe_project_edits(args)),
+        "canopy_organize_projects" => ("Organize projects".into(), describe_organize(args)),
         "canopy_stop_server" => ("Stop a server".into(), arg("ptyId")),
         "canopy_restart_server" => ("Restart a server".into(), arg("ptyId")),
         "canopy_answer_rival" => (
@@ -6063,6 +6139,8 @@ fn call_tool(name: &str, args: &serde_json::Value) -> Result<ToolOutput, String>
         | "canopy_workspace_prs"
         | "canopy_pr_details"
         | "canopy_start_session"
+        | "canopy_edit_project"
+        | "canopy_organize_projects"
         | "canopy_open_project" => {
             if !is_companion_session() {
                 return Err(format!(
@@ -6121,6 +6199,8 @@ fn call_tool(name: &str, args: &serde_json::Value) -> Result<ToolOutput, String>
                 "canopy_workspace_prs" | "canopy_pr_details" | "canopy_start_session"
             ) {
                 605
+            } else if matches!(name, "canopy_edit_project" | "canopy_organize_projects") {
+                185
             } else {
                 25
             };
@@ -9483,6 +9563,26 @@ mod tests {
         };
         assert_eq!(hint("canopy_notes"), true);
         assert_eq!(hint("canopy_notes_write"), false);
+    }
+
+    #[test]
+    fn approving_project_changes_names_every_project() {
+        let (_, edits) = describe_action(
+            "canopy_edit_project",
+            &serde_json::json!({ "changes": [
+                { "project": "acme", "icon": "public/logo.png" },
+                { "project": "beta", "name": "Beta 2" }
+            ] }),
+        );
+        assert_eq!(edits.unwrap(), "acme: icon public/logo.png; beta: rename to Beta 2");
+        let (_, tidy) = describe_action(
+            "canopy_organize_projects",
+            &serde_json::json!({ "changes": { "hibernate": ["acme", "beta"], "pin": [] } }),
+        );
+        assert_eq!(
+            tidy.unwrap(),
+            "Hibernate (stops its terminals, servers and agents): acme, beta"
+        );
     }
 
     #[test]

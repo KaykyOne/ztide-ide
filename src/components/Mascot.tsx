@@ -6,10 +6,11 @@
 // stay with each mascot (ash.ts); the vocabulary and the choice live in
 // ../mascots.
 import { useSyncExternalStore } from "react";
-import { currentMascot, type MascotId, type MascotState } from "../mascots";
+import { DEFAULT_MASCOT, currentMascot, type MascotId, type MascotState } from "../mascots";
 import { SETTINGS_CHANGE_EVENT } from "../settings";
 import type { AshTone } from "../ash";
 import { Ash } from "./Ash";
+import { Mahoraga } from "./Mahoraga";
 
 export interface MascotProps {
   state: MascotState;
@@ -37,8 +38,10 @@ function subscribe(cb: () => void) {
  *  you can't judge. `currentMascot` reads a cached, identity-stable settings
  *  object, so this is safe on a render path. */
 export function Mascot({ as, ...props }: MascotProps) {
-  const chosen = useSyncExternalStore(subscribe, currentMascot, () => "ash" as const);
+  const chosen = useSyncExternalStore(subscribe, currentMascot, () => DEFAULT_MASCOT);
   switch (as ?? chosen) {
+    case "mahoraga":
+      return <Mahoraga {...props} />;
     case "ash":
     default:
       return <Ash {...props} />;

@@ -9,6 +9,7 @@ import {
 } from "react";
 import { BellIcon, CameraIcon, ChevronIcon, CloseIcon, FrostIcon, PinIcon, PlusIcon } from "./icons";
 import { ContextMenu, useContextMenu } from "./ContextMenu";
+import { projectMenuItems } from "./projectMenu";
 import type { Urgency } from "../attention";
 import type { Project } from "../projects";
 import { tabIconFor } from "../projectIcon";
@@ -75,8 +76,7 @@ interface TitleBarProps {
   tabDragOffsetX: number;
   /** Returns pointer-event props for a draggable pill by project id. */
   tabDragItemProps: TabDrag["itemProps"];
-  /** Projects that are asleep — their pill wears the frost and the menu offers
-   *  to wake them rather than to put them under again. */
+  /** Projects grouped under the hibernation menu. */
   hibernated: Record<string, unknown>;
   /** True while ⌥/Alt is held: each of the first nine pills shows the digit
    *  that jumps to it (see useHeldModifier). */
@@ -94,6 +94,8 @@ interface TitleBarProps {
   onTogglePinProject: (id: string) => void;
   onWakeProject: (id: string) => void;
   onEditProject: (p: Project) => void;
+  /** Ask to remove the project from ztide (its folders stay on disk). */
+  onRequestDeleteProject: (p: Project) => void;
   onNewProject: () => void;
   onManageProjects: () => void;
   /** Icons found in each project's folders, by project id, as data: URLs
@@ -254,6 +256,7 @@ function TitleBarImpl({
   onTogglePinProject,
   onWakeProject,
   onEditProject,
+  onRequestDeleteProject,
   onNewProject,
   onManageProjects,
   projectIcons,
@@ -262,6 +265,9 @@ function TitleBarImpl({
   useEffect(()=>{projectStrip.current?.querySelector('.project-tab-active')?.scrollIntoView?.({block:'nearest',inline:'nearest'});},[activeId]);
   const fullscreen = useMacFullscreen();
   const menu = useContextMenu();
+  const sleepingMenu = useContextMenu();
+  const awakeProjects = openProjects.filter((project) => !(project.id in hibernated));
+  const sleepingProjects = openProjects.filter((project) => project.id in hibernated);
   const activeProject = openProjects.find((project) => project.id === activeId);
   const buildMode = projectLens(activeProject) === "builder";
   const chooseProject = (id: string) =>
@@ -298,10 +304,7 @@ function TitleBarImpl({
         />
       ) : (
       <div className="titlebar-projects" data-tauri-drag-region><div ref={projectStrip} className="project-tabs" data-tauri-drag-region onWheel={event=>{if(Math.abs(event.deltaY)>Math.abs(event.deltaX)){event.currentTarget.scrollLeft+=event.deltaY;}}}>
-        {openProjects.map((p, i) => {
-          const asleep = p.id in hibernated;
-          // Drawn awake while another machine runs it; the menu still wakes it here.
-          const frozen = asleep;
+        {awakeProjects.map((p, i) => {
           // Only the first nine are reachable by digit, so only they wear one.
           const hint = showHints && i < 9 ? i + 1 : null;
           return (
@@ -309,56 +312,29 @@ function TitleBarImpl({
             key={p.id}
             className={`project-tab ${p.id === activeId ? "project-tab-active" : ""} ${
               p.id === tabDragId ? "tab-dragging" : ""
-            } ${frozen ? "project-tab-asleep" : ""}`}
+            }`}
             style={p.id === tabDragId && tabDragOffsetX !== 0 ? { transform: `translateX(${tabDragOffsetX}px)` } : undefined}
             {...tabDragItemProps(p.id)}
             onClick={() => onSelectProject(p.id)}
             onContextMenu={(e) =>
-              menu.open(e, [
-                { label: p.name, separator: true },
-                asleep
-                  ? {
-                      label: "Wake from hibernation",
-                      icon: "☀",
-                      onClick: () => {
-                        onSelectProject(p.id);
-                        onWakeProject(p.id);
-                      },
-                    }
-                  : {
-                      label: "Hibernate project",
-                      icon: <FrostIcon size={12} />,
-                      hint: "frees its terminals",
-                      onClick: () => onHibernateProject(p.id),
-                    },
-                { separator: true },
-                {
-                  label: p.pinned ? "Unpin tab" : "Pin tab",
-                  icon: <PinIcon size={12} />,
-                  hint: p.pinned ? undefined : "stays at the front",
-                  onClick: () => onTogglePinProject(p.id),
-                },
-                { label: "Edit project…", icon: "⚙", onClick: () => onEditProject(p) },
-                { label: "Close project", icon: "✕", onClick: () => onCloseProject(p.id) },
-              ])
+              menu.open(
+                e,
+                projectMenuItems(p, { open: true, asleep: false }, {
+                  onOpen: onSelectProject,
+                  onHibernate: onHibernateProject,
+                  onTogglePin: onTogglePinProject,
+                  onEdit: onEditProject,
+                  onClose: onCloseProject,
+                  onRequestDelete: onRequestDeleteProject,
+                }),
+              )
             }
-            title={
-              (frozen ? "Hibernating — open its tab to wake it\n\n" : asleep ? "Asleep here, running on another machine\n\n" : "") +
-              p.components.map((c) => c.path).join("\n")
-            }
+            title={p.components.map((c) => c.path).join("\n")}
           >
-            {frozen && (
-              <span className="project-tab-frost" title="Hibernating — open its tab to wake it">
-                <FrostIcon size={12} />
-              </span>
-            )}
             {p.pinned && <span className="tab-pin-mark" title="Pinned" aria-label="Pinned"><PinIcon size={10} /></span>}
             <ProjectTabIcon icon={p.icon} loaded={projectIcons?.[p.id]} />
             <span>{p.name}</span>
-            {/* Nothing is running in a sleeping project, so nothing there can
-                be waiting on you — its agents' last words are history, not a
-                queue. */}
-            {!frozen && pendingCount(p) > 0 && (
+            {pendingCount(p) > 0 && (
               <span className="badge badge-urgent" title="agent needs your input">
                 {pendingCount(p)}
               </span>
@@ -378,6 +354,37 @@ function TitleBarImpl({
           );
         })}
       </div>
+        {sleepingProjects.length > 0 && (
+          <button
+            type="button"
+            className="project-tab project-hibernation-menu"
+            aria-label={`Hibernating projects (${sleepingProjects.length})`}
+            aria-expanded={Boolean(sleepingMenu.menu)}
+            title="Hibernating projects"
+            onClick={(event) =>
+              sleepingMenu.openUnder(event, sleepingProjects.map((project) => ({
+                label: project.name,
+                icon: <ProjectTabIcon icon={project.icon} loaded={projectIcons?.[project.id]} />,
+                onClick: () => {
+                  onSelectProject(project.id);
+                  onWakeProject(project.id);
+                },
+              })))
+            }
+          >
+            <FrostIcon size={12} />
+            <span>{sleepingProjects.length}</span>
+            <ChevronIcon size={10} className="chevron-down" />
+          </button>
+        )}
+        {sleepingMenu.menu && sleepingProjects.length > 0 && (
+          <ContextMenu
+            x={sleepingMenu.menu.x}
+            y={sleepingMenu.menu.y}
+            items={sleepingMenu.menu.items}
+            onClose={sleepingMenu.close}
+          />
+        )}
         <Button icon className="titlebar-new-project" title="New project" aria-label="New project" onClick={onNewProject}>
           <PlusIcon size={15} />
         </Button>

@@ -82,7 +82,7 @@ describe("authority", () => {
 
 describe("name", () => {
   it("falls back to the mascot's own name rather than a hardcoded one", () => {
-    expect(companionName()).toBe("Ash");
+    expect(companionName()).toBe("Mahoraga");
   });
 
   it("is the user's when they set one", () => {

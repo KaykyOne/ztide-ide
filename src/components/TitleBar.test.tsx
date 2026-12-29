@@ -15,6 +15,7 @@ const project = (id: string, name: string, build = false): Project => ({
 const renderTitleBar = (active: Project, projects: Project[]) => {
   const onOpenProject = vi.fn();
   const onSelectProject = vi.fn();
+  const onRequestDeleteProject = vi.fn();
   const { unmount } = render(
     <TitleBar
       projects={projects}
@@ -39,11 +40,12 @@ const renderTitleBar = (active: Project, projects: Project[]) => {
       onTogglePinProject={() => {}}
       onWakeProject={() => {}}
       onEditProject={() => {}}
+      onRequestDeleteProject={onRequestDeleteProject}
       onNewProject={() => {}}
       onManageProjects={() => {}}
     />,
   );
-  return { onOpenProject, onSelectProject, unmount };
+  return { onOpenProject, onSelectProject, onRequestDeleteProject, unmount };
 };
 
 describe("TitleBar Build shell", () => {
@@ -78,6 +80,14 @@ describe("TitleBar Build shell", () => {
 });
 
 describe("TitleBar project controls", () => {
+  it("offers to delete a project from its tab's right-click menu", () => {
+    const active = project("app", "Storefront");
+    const { onRequestDeleteProject } = renderTitleBar(active, [active]);
+    fireEvent.contextMenu(screen.getByText("Storefront"));
+    fireEvent.click(screen.getByText("Delete project…"));
+    expect(onRequestDeleteProject).toHaveBeenCalledWith(active);
+  });
+
   it("draws New project and Manage projects as edged icons, not text glyphs", () => {
     // A 12px "+" and "▾" in bare icon buttons were too faint to find.
     const active = project("app", "Storefront");
@@ -111,6 +121,8 @@ describe("TitleBar project icons", () => {
   ) => {
     const onCloseProject = vi.fn();
     const onSelectProject = vi.fn();
+    const onWakeProject = vi.fn();
+    const onRequestDeleteProject = vi.fn();
     render(
       <TitleBar
         projects={open}
@@ -130,14 +142,15 @@ describe("TitleBar project icons", () => {
         onCloseProject={onCloseProject}
         onHibernateProject={() => {}}
         onTogglePinProject={() => {}}
-        onWakeProject={() => {}}
+        onWakeProject={onWakeProject}
         onEditProject={() => {}}
+        onRequestDeleteProject={onRequestDeleteProject}
         onNewProject={() => {}}
         onManageProjects={() => {}}
         projectIcons={opts.icons}
       />,
     );
-    return { onCloseProject, onSelectProject };
+    return { onCloseProject, onSelectProject, onWakeProject };
   };
   const tab = (name: string) => screen.getByText(name).closest(".project-tab") as HTMLElement;
 
@@ -180,18 +193,24 @@ describe("TitleBar project icons", () => {
     expect(tab("Picked Co").querySelector("img.project-tab-icon")?.getAttribute("src")).toBe(PICKED);
   });
 
-  it("keeps the hibernation frost and the close button working", () => {
-    const { onCloseProject, onSelectProject } = renderTabs(
+  it("groups hibernating projects in a closed menu and wakes the selected project", () => {
+    const { onCloseProject, onSelectProject, onWakeProject } = renderTabs(
       [project("a", "Awake Co"), project("z", "Sleepy Co")],
       { icons: { a: FOUND, z: FOUND }, asleep: ["z"] },
     );
-    const sleepy = tab("Sleepy Co");
-    expect(sleepy.classList.contains("project-tab-asleep")).toBe(true);
-    expect(sleepy.querySelector(".project-tab-frost")).not.toBeNull();
-    expect(sleepy.querySelector("img.project-tab-icon")).not.toBeNull();
-    fireEvent.click(sleepy.querySelector(".tab-close")!);
-    expect(onCloseProject).toHaveBeenCalledWith("z");
-    expect(onSelectProject).not.toHaveBeenCalled();
+    const group = screen.getByRole("button", { name: "Hibernating projects (1)" });
+    expect(group.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Sleepy Co")).toBeNull();
+
+    fireEvent.click(group);
+    expect(group.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByText("Sleepy Co"));
+    expect(onSelectProject).toHaveBeenCalledWith("z");
+    expect(onWakeProject).toHaveBeenCalledWith("z");
+    expect(screen.queryByText("Sleepy Co")).toBeNull();
+
+    fireEvent.click(tab("Awake Co").querySelector(".tab-close")!);
+    expect(onCloseProject).toHaveBeenCalledWith("a");
   });
 
   it("sizes the icon to a fixed small box and keeps the name the only classless span", () => {

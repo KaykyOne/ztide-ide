@@ -27,6 +27,7 @@ import { flattenHover, type HoverContents } from "./lsp/hover";
 import { sortRows, symbolRows, type SymbolRow } from "./lsp/symbols";
 import { positionOf, type LspPosition } from "./lspPosition";
 import { TRACKERS } from "./trackers";
+import type { ChangeResult } from "./companionProjects";
 import { readBoundedFile } from "./boundedFileRead";
 import { sizeLimitFor } from "./fileOpen";
 import { rendererIoBudget } from "./ioBudget";
@@ -429,6 +430,10 @@ export interface UiOpContext {
   }) => Promise<{ accepted: boolean; note?: string }>;
   /** Bring a project to the front, opening or waking it if need be. */
   openProject?: (name: string, why?: string | null) => Promise<string>;
+  /** Rename projects or change their icons. */
+  editProjects?: (changes: unknown) => Promise<ChangeResult[]>;
+  /** Open, hibernate, close, pin and reorder projects. */
+  organizeProjects?: (changes: unknown) => Promise<ChangeResult[]>;
   /** Search ztide's own cross-project index. */
   search?: (query: string, limit: number) => Promise<unknown>;
   /** What every coding session in every project is doing. */
@@ -581,6 +586,8 @@ export type CompanionOps = Required<
     | "workspace"
     | "confirm"
     | "openProject"
+    | "editProjects"
+    | "organizeProjects"
     | "search"
     | "agents"
     | "workspaceGit"
@@ -681,6 +688,16 @@ export async function runUiOp(op: ipc.AgentUiOp, ctx: UiOpContext): Promise<unkn
       );
       return { opened, note: "The user is now looking at this project." };
     }
+    case "edit_project":
+      return {
+        results: await needCompanion(ctx.editProjects, "canopy_edit_project")(op.changes),
+        note: "Only the rows with done: true happened.",
+      };
+    case "organize_projects":
+      return {
+        results: await needCompanion(ctx.organizeProjects, "canopy_organize_projects")(op.changes),
+        note: "Only the rows with done: true happened.",
+      };
     case "confirm": {
       const answer = await needCompanion(ctx.confirm, "canopy_confirm")({
         action: op.action ?? "",

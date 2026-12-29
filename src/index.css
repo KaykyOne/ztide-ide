@@ -1571,6 +1571,31 @@ body,
   overflow-y: auto;
   padding: 4px 6px;
 }
+.project-list-hibernation > summary {
+  border-radius: var(--r-sm);
+  color: var(--text-dim);
+}
+.project-list-hibernation > summary:hover {
+  background: var(--bg-raised);
+  color: var(--text);
+}
+.project-list-hibernation > summary::-webkit-details-marker {
+  display: none;
+}
+.project-list-hibernation[open] > summary .chevron-down {
+  rotate: 180deg;
+}
+.project-list-hibernation > .project-list-row {
+  margin-left: 10px;
+}
+.project-hibernation-menu {
+  padding-inline: 6px;
+}
+.project-hibernation-menu > svg:first-child,
+.project-list-hibernation > summary > svg:first-child {
+  color: var(--cyan);
+  flex-shrink: 0;
+}
 .project-list-row {
   display: flex;
   align-items: center;
@@ -5657,6 +5682,22 @@ body.dragging-tab * {
   opacity: 0.85;
 }
 
+/* As in VS Code: the name keeps its room (the strip scrolls instead), and the
+   close button shows on the tab in front or under the pointer. */
+.tabs-harbor .tab {
+  max-width: 280px;
+}
+
+.tab-file-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+
+.tabs-harbor .tab:not(.tab-active, :hover, :focus-within) .tab-close {
+  opacity: 0;
+}
+
 /* A proper square slot for the CloseIcon SVG — grid-centered so the 12px glyph
    sits dead-center, with a hover danger tint + soft danger wash. */
 .tab-external {
@@ -5682,22 +5723,6 @@ body.dragging-tab * {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--on-accent);
-/* As in VS Code: the name keeps its room (the strip scrolls instead), and the
-   close button shows on the tab in front or under the pointer. */
-.tabs-harbor .tab {
-  max-width: 280px;
-}
-
-.tab-file-icon {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 auto;
-}
-
-.tabs-harbor .tab:not(.tab-active, :hover, :focus-within) .tab-close {
-  opacity: 0;
-}
-
   background: var(--accent);
   border-radius: var(--r-xs);
   corner-shape: squircle;
@@ -6763,10 +6788,6 @@ body.dragging-tab * {
   overflow: hidden;
   font-size: 12px;
   line-height: 1;
-}
-/* Asleep: the icon goes grey with the rest of the tab, and comes back with it. */
-.project-tab-asleep:not(:hover):not(.project-tab-active) .project-tab-icon {
-  filter: grayscale(1);
 }
 .tab-pin-mark {
   display: inline-flex;
@@ -8654,6 +8675,200 @@ body.dragging-tab * {
   .ash-z {
     animation: none;
   }
+}
+
+/* ---------- Mahoraga, the other mascot ---------- */
+/* Loops only while something is happening: `mh-live` comes off in a hidden
+   window, and idle has no animation at all. The frantic wheel of `needs` lasts
+   exactly as long as something is waiting on the user. */
+.mh {
+  --mh-gold: #d9a93f;
+  --mh-hot: #ff7a1a;
+  --mh-bone: #ece6d8;
+  --mh-bone-2: #c9c0ac;
+  --mh-shade: #8d8470;
+  --mh-tooth: #fffaf0;
+  --mh-mouth: #5b1f28;
+  --mh-ink: #25222a;
+  display: block;
+  flex: 0 0 auto;
+  overflow: visible;
+}
+:root[data-theme="daylight"] .mh,
+:root[data-theme="vitrine"] .mh {
+  --mh-gold: #a97812;
+  --mh-hot: #e85d00;
+  --mh-bone: #f4eedf;
+  --mh-bone-2: #cfc4ab;
+  --mh-shade: #958a70;
+}
+.mh g,
+.mh .mh-flash {
+  transform-box: view-box;
+}
+.mh-wheel,
+.mh-trail,
+.mh .mh-flash {
+  transform-origin: 32px 19px;
+}
+.mh-wing,
+.mh-wing-pose {
+  transform-origin: 27px 41px;
+}
+.mh-body {
+  transform-origin: 32px 58px;
+}
+.mh-jaw {
+  transform-origin: 32px 50px;
+}
+.mh-flash {
+  opacity: 0;
+}
+.mh-sleeping .mh-wheel,
+.mh-sleeping.mh-icon {
+  opacity: 0.5;
+}
+.mh-sleeping .mh-wing-pose {
+  transform: rotate(-38deg) scale(0.82);
+}
+.mh-needs .mh-wing-pose {
+  transform: rotate(9deg) scale(1.05);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* The icon is nothing but the wheel, so the whole svg turns: that is a
+     compositor transform, not a repaint per frame. */
+  .mh-live.mh-thinking .mh-wheel,
+  .mh-live.mh-thinking.mh-icon {
+    animation: mh-click 6.4s infinite;
+  }
+  .mh-live.mh-thinking .mh-wing {
+    animation: mh-flap-slow 3.2s ease-in-out infinite;
+  }
+  /* Everything here ticks together, 30 times a second: these loops can run for
+     as long as the user is away, and each tick redraws the mascot. Steps out
+     of phase with each other would redraw at the full frame rate again. */
+  .mh-live.mh-needs .mh-wheel,
+  .mh-live.mh-needs.mh-icon {
+    animation: mh-spin 0.7s steps(21) infinite;
+  }
+  .mh-live.mh-needs .mh-trail {
+    animation: mh-spin 1s steps(30) infinite reverse;
+  }
+  .mh-live.mh-needs .mh-wing {
+    animation: mh-flap-fast 0.26667s steps(4) infinite;
+  }
+  .mh-live.mh-needs .mh-body {
+    animation: mh-rattle 0.2s steps(2) infinite;
+  }
+  .mh-live.mh-needs .mh-jaw {
+    animation: mh-roar 0.53333s steps(8) infinite;
+  }
+  .mh-live.mh-blocked .mh-wheel,
+  .mh-live.mh-blocked.mh-icon {
+    animation: mh-jam 2.2s infinite;
+  }
+  .mh-live.mh-blocked .mh-body {
+    animation: mh-shake 2.2s infinite;
+  }
+  .mh-live.mh-done .mh-wheel {
+    animation: mh-notch 0.8s cubic-bezier(0.2, 0.9, 0.2, 1);
+  }
+  .mh-live.mh-done .mh-flash {
+    animation: mh-flash 1s ease-out both;
+  }
+  .mh-live.mh-celebrating .mh-wheel {
+    animation: mh-notch 0.8s cubic-bezier(0.2, 0.9, 0.2, 1) 4;
+  }
+  .mh-live.mh-celebrating .mh-flash {
+    animation: mh-flash 0.8s ease-out 4 both;
+  }
+  .mh-live.mh-celebrating .mh-wing {
+    animation: mh-flap-slow 0.4s ease-in-out 8;
+  }
+  .mh-live.mh-celebrating .mh-body {
+    animation: mh-hop 0.8s ease-in-out 4;
+  }
+  .mh-live.mh-celebrating .mh-jaw {
+    animation: mh-laugh 0.4s ease-in-out 8;
+  }
+  .mh-live.mh-sleeping .mh-body {
+    animation: mh-breathe 4s ease-in-out infinite;
+  }
+  .mh-live.mh-explaining .mh-wheel {
+    animation: mh-sway 2.8s ease-in-out infinite;
+  }
+  .mh-live.mh-explaining .mh-jaw {
+    animation: mh-talk 0.7s ease-in-out infinite;
+  }
+}
+
+/* One eighth of a turn at a time, with a small overshoot. Eight handles make
+   half a turn look like the start again. */
+@keyframes mh-click {
+  0%, 8% { transform: rotate(0deg); }
+  10.5% { transform: rotate(49deg); }
+  12.5%, 33% { transform: rotate(45deg); }
+  35.5% { transform: rotate(94deg); }
+  37.5%, 58% { transform: rotate(90deg); }
+  60.5% { transform: rotate(139deg); }
+  62.5%, 83% { transform: rotate(135deg); }
+  85.5% { transform: rotate(184deg); }
+  87.5%, 100% { transform: rotate(180deg); }
+}
+@keyframes mh-notch {
+  0% { transform: rotate(-45deg); }
+  60% { transform: rotate(5deg); }
+  100% { transform: rotate(0deg); }
+}
+@keyframes mh-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes mh-jam {
+  0%, 60%, 82%, 100% { transform: rotate(0deg); }
+  66% { transform: rotate(13deg); }
+  70% { transform: rotate(-3deg); }
+  76% { transform: rotate(11deg); }
+}
+@keyframes mh-shake {
+  0%, 60%, 86%, 100% { transform: translateX(0); }
+  66% { transform: translateX(-1.2px); }
+  72% { transform: translateX(1.2px); }
+  79% { transform: translateX(-0.7px); }
+}
+@keyframes mh-rattle {
+  33.333% { transform: translate(0.5px, -0.3px); }
+  66.667% { transform: translate(-0.5px, 0.3px); }
+}
+@keyframes mh-flap-slow {
+  50% { transform: rotate(9deg); }
+}
+@keyframes mh-flap-fast {
+  0%, 100% { transform: rotate(7deg); }
+  50% { transform: rotate(-5deg); }
+}
+@keyframes mh-flash {
+  0% { opacity: 0; transform: scale(0.8); }
+  35% { opacity: 0.8; }
+  100% { opacity: 0; transform: scale(1.35); }
+}
+@keyframes mh-hop {
+  50% { transform: translateY(-3px); }
+}
+@keyframes mh-breathe {
+  50% { transform: translateY(1px) scale(1, 0.985); }
+}
+@keyframes mh-sway {
+  50% { transform: rotate(22.5deg); }
+}
+@keyframes mh-talk {
+  50% { transform: scaleY(1.25); }
+}
+@keyframes mh-laugh {
+  50% { transform: scaleY(1.4); }
+}
+@keyframes mh-roar {
+  50% { transform: scaleY(1.12); }
 }
 
 /* Ash in the middle of an empty panel or a crashed one: the largest it is ever
@@ -20511,41 +20726,6 @@ a.btn-sm {
   }
 }
 
-/* ---- asleep, seen from elsewhere ---- */
-
-/* A sleeping project's pill: dimmed, frost-tinted, and carrying the crystal
-   ahead of its name so the state reads without a hover or a click. */
-/* Asleep, and it should look it. Five frozen projects rendered at nearly the
-   awake weight is five things competing with the one you're actually in — the
-   cyan reads as a highlight rather than as cold. Dulled here and lifted back on
-   hover, since the tab is still a live target. */
-.project-tab-asleep {
-  color: color-mix(in srgb, var(--cyan) 30%, var(--text-faint));
-  background: none;
-  border-color: color-mix(in srgb, var(--cyan) 10%, transparent);
-  opacity: 0.62;
-}
-
-.project-tab-asleep:hover,
-.project-tab-asleep.project-tab-active {
-  color: color-mix(in srgb, var(--cyan) 30%, var(--text));
-  background: color-mix(in srgb, var(--cyan) 12%, var(--bg-raised));
-  border-color: color-mix(in srgb, var(--cyan) 32%, transparent);
-  opacity: 1;
-}
-
-.project-tab-frost {
-  display: inline-flex;
-  align-items: center;
-  color: var(--cyan);
-  opacity: 0.75;
-  animation: hib-breathe 4.5s ease-in-out infinite;
-}
-.project-tab-asleep:hover .project-tab-frost,
-.project-tab-asleep.project-tab-active .project-tab-frost {
-  opacity: 1;
-}
-
 .hib-chip {
   display: inline-flex;
   align-items: center;
@@ -20572,8 +20752,7 @@ a.btn-sm {
   .hib-wake,
   .hib-step-current .hib-step-mark,
   .hib-thawed,
-  .hib-thawed .hib-frost,
-  .project-tab-frost {
+  .hib-thawed .hib-frost {
     animation: none;
   }
   /* Without the draw, the crystal must simply be there. */
@@ -23481,6 +23660,34 @@ a.btn-sm {
   cursor: pointer;
   font-size: 18px;
   line-height: 1;
+}
+
+.companion-mic {
+  padding: 0;
+  background: transparent;
+}
+
+.companion-mic:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.companion-mic:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* The ring follows the voice, so a muted or wrong microphone shows at once. */
+.companion-mic-recording {
+  border-color: var(--danger);
+  color: var(--danger);
+  box-shadow: 0 0 0 calc(var(--mic-level, 0) * 7px) color-mix(in srgb, var(--danger) 30%, transparent);
+}
+
+.companion-voice-status {
+  margin-bottom: 5px;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--text-dim);
 }
 
 .companion-compose-body {

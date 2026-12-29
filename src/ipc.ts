@@ -814,6 +814,8 @@ export interface AgentUiOp {
     | "pr_action"
     | "start_session"
     | "open_project"
+    | "edit_project"
+    | "organize_projects"
     | "confirm"
     // Mesh jobs, open to every agent: where a job can go, and sending one.
     | "mesh_targets"
@@ -878,6 +880,9 @@ export interface AgentUiOp {
   action?: string | null;
   detail?: string | null;
   timeoutMs?: number | null;
+  /** edit_project / organize_projects: the changes as the agent gave them.
+   *  Validated in companionProjects.ts. */
+  changes?: unknown;
   /** open_project: why the user's window just moved. */
   why?: string | null;
   /** start_session: the component to work in, the brief to hand the agent, what

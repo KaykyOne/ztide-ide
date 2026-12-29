@@ -10,12 +10,24 @@ vi.mock("./Markdown", () => ({
   Markdown: ({ text }: { text: string }) => <p>{text}</p>,
 }));
 
-const { saveAttachment } = vi.hoisted(() => ({
+const { voice, saveAttachment } = vi.hoisted(() => ({
+  voice: {
+    supported: vi.fn(async () => true),
+    start: vi.fn(async () => "recording"),
+    stop: vi.fn(async () => "abre o eagle"),
+    cancel: vi.fn(async () => {}),
+  },
   saveAttachment: vi.fn(async (name: string, _base64: string) => `/tmp/${name}`),
 }));
 vi.mock("../ipc", () => ({
   companionSaveAttachment: (name: string, base64: string) => saveAttachment(name, base64),
   jsLog: vi.fn(),
+  dictationSupported: () => voice.supported(),
+  dictationStart: () => voice.start(),
+  dictationStop: () => voice.stop(),
+  dictationCancel: () => voice.cancel(),
+  onDictationProgress: async () => () => {},
+  onDictationLevel: async () => () => {},
 }));
 
 const noop = () => {};
@@ -23,6 +35,68 @@ const noop = () => {};
 beforeEach(() => {
   saveAttachment.mockReset();
   saveAttachment.mockImplementation(async (name: string) => `/tmp/${name}`);
+  voice.supported.mockReset().mockResolvedValue(true);
+  voice.start.mockReset().mockResolvedValue("recording");
+  voice.stop.mockReset().mockResolvedValue("abre o eagle");
+  voice.cancel.mockReset().mockResolvedValue(undefined);
+});
+
+describe("talking to it", () => {
+  const field = () => screen.getByLabelText("Message Ash") as HTMLTextAreaElement;
+  const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+
+  it("writes what was said into the draft and does not send it", async () => {
+    const onSend = vi.fn();
+    mount(state([], "ready"), { onSend });
+    fireEvent.change(field(), { target: { value: "por favor" } });
+    await press("Dictate a message");
+    await press("Stop and write it down");
+    await waitFor(() => expect(field().value).toBe("por favor abre o eagle"));
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("discards the recording on Escape", async () => {
+    mount(state([], "ready"));
+    await press("Dictate a message");
+    await screen.findByRole("button", { name: "Stop and write it down" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await screen.findByRole("button", { name: "Dictate a message" });
+    expect(voice.cancel).toHaveBeenCalledTimes(1);
+    expect(voice.stop).not.toHaveBeenCalled();
+  });
+
+  it("closes a microphone that opens after the panel is gone", async () => {
+    let opened!: (r: string) => void;
+    voice.start.mockReturnValue(new Promise((r) => (opened = r)));
+    const { unmount } = mount(state([], "ready"));
+    await press("Dictate a message");
+    unmount();
+    expect(voice.cancel).not.toHaveBeenCalled();
+    opened("recording");
+    await waitFor(() => expect(voice.cancel).toHaveBeenCalledTimes(1));
+  });
+
+  it("closes the microphone with the panel", async () => {
+    const { unmount } = mount(state([], "ready"));
+    await press("Dictate a message");
+    await screen.findByRole("button", { name: "Stop and write it down" });
+    unmount();
+    expect(voice.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("says why it could not listen", async () => {
+    voice.start.mockRejectedValue("No microphone found");
+    mount(state([], "ready"));
+    await press("Dictate a message");
+    expect((await screen.findByRole("alert")).textContent).toContain("No microphone found");
+  });
+
+  it("is absent where this build has no speech model", async () => {
+    voice.supported.mockResolvedValue(false);
+    mount(state([], "ready"));
+    await Promise.resolve();
+    expect(screen.queryByRole("button", { name: "Dictate a message" })).toBeNull();
+  });
 });
 
 function state(tools: CompanionTool[], status: CompanionState["status"] = "working"): CompanionState {

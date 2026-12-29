@@ -11,6 +11,7 @@ import {
   type AshState,
   type AshTone,
 } from "../ash";
+import { documentVisible, watchVisibility } from "../documentVisibility";
 
 interface AshProps {
   state: AshState;
@@ -27,24 +28,6 @@ interface AshProps {
 
 const INK = "var(--text)";
 const INK_DIM = "var(--text-dim)";
-
-const visibility = new Set<() => void>();
-let watching = false;
-
-function watchVisibility(fn: () => void) {
-  visibility.add(fn);
-  if (!watching && typeof document !== "undefined") {
-    watching = true;
-    document.addEventListener("visibilitychange", () => {
-      for (const l of [...visibility]) l();
-    });
-  }
-  return () => {
-    visibility.delete(fn);
-  };
-}
-
-const documentVisible = () => typeof document === "undefined" || !document.hidden;
 
 export function Ash({ state, size = 24, tone, hue, title, className }: AshProps) {
   const visible = useSyncExternalStore(watchVisibility, documentVisible, () => true);

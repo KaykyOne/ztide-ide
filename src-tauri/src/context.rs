@@ -91,6 +91,7 @@ const SUPPORTED_TOOLS: &[&str] = &[
     "canopy_device_tap",
     "canopy_device_type",
     "canopy_diagnostics",
+    "canopy_edit_project",
     "canopy_editor_state",
     "canopy_hover",
     "canopy_job_done",
@@ -104,6 +105,7 @@ const SUPPORTED_TOOLS: &[&str] = &[
     "canopy_open_file",
     "canopy_open_preview",
     "canopy_open_project",
+    "canopy_organize_projects",
     "canopy_pr_action",
     "canopy_pr_details",
     "canopy_project",
@@ -4992,6 +4994,9 @@ struct UiOp {
     /// in order to judge it.
     action: Option<String>,
     detail: Option<String>,
+    /// edit_project / organize_projects: checked by the UI, which knows the
+    /// projects (companionProjects.ts).
+    changes: Option<serde_json::Value>,
     /// open_project: one line the user sees explaining why their window moved.
     why: Option<String>,
     /// start_session: which component to work in, the brief the new agent is
@@ -5028,6 +5033,8 @@ const UI_OP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 /// Keep the bridge alive past git.rs's network ceilings so a write never lands
 /// after its caller was told it failed and invited to retry.
 const PR_UI_OP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+/// Long enough for a whole workspace put to sleep in one request.
+const ORGANIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 /// A question waits on a human, so it gets minutes — bounded so a forgotten
 /// dialog can't pin an agent forever.
 const MAX_ASK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
@@ -5096,6 +5103,13 @@ async fn ui_op(
         // These read state the app already holds, so they answer as fast as the
         // language-server ops do.
         "workspace" | "workspace_git" | "workspace_agents" | "open_project" => UI_OP_TIMEOUT,
+        // Hibernating several projects runs one after another, a few seconds each.
+        "edit_project" | "organize_projects" => {
+            if op.changes.is_none() {
+                return (StatusCode::BAD_REQUEST, format!("{} needs changes", op.op));
+            }
+            ORGANIZE_TIMEOUT
+        }
         // These delegate to GitHub. A details call can download several failing
         // logs, and writes must not time out locally while the remote succeeds.
         "workspace_prs" | "pr_details" | "pr_action" => PR_UI_OP_TIMEOUT,
@@ -5169,6 +5183,7 @@ async fn ui_op(
         "action": op.action,
         "detail": op.detail,
         "why": op.why,
+        "changes": op.changes,
         "dir": op.dir,
         "prompt": op.prompt,
         "label": op.label,

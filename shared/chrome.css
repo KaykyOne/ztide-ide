@@ -67,7 +67,6 @@
   text-overflow: ellipsis;
 }
 
-.project-tab > .project-tab-frost,
 .project-tab > .badge,
 .project-tab > .tab-close {
   flex: 0 0 auto;
